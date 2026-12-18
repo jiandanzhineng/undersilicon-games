@@ -672,7 +672,7 @@
   function tapPosture(cmd) {
     if (!bridge || !authorized) return;
     if (!isCmdAllowed(cmd, lastSnapshot)) return;
-    if (active.cmd) release();
+    if (active.cmd) clearActiveLocal();
     active.seq += 1;
     send('press', { cmd: cmd, seq: active.seq });
     setPressed('stand', cmd === 'stand');
@@ -700,7 +700,7 @@
     }
     if (active.cmd) {
       if (active.cmd === cmd && active.source === source && active.pointerId === pointerId) return;
-      release();
+      clearActiveLocal();
     }
     active.cmd = cmd;
     active.source = source;

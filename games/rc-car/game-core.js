@@ -6,13 +6,14 @@
 // 事件（宿主 → 核心，manifest 声明 "events":"v2"）：
 //   { type:'device-property', role:'imu', name:'quat'|'accel'|'gyro', value:'<hex>', seed? }
 //   { type:'device-property', role:'sensor', name:'pressure'|'sphincterPressure', value:number, seed? }
+//   { type:'device-event', role, deviceId, name:'disconnected', payload:{} }
 // 宿主按属性名转发，同一设备映射到多个角色时 role 只带一个，所以这里按 name 判断（契约第 3 节）。
 // 开局补发的事件带 seed:true：只作为基线/状态，不触发违规判定。
 // 姿态解码移植 frontend/src/utils/dan01Attitude.ts：quat int16×1/32768 归一化，
 // accel int16×0.00478515625 m/s²，gyro int16×0.0625 °/s，小端十六进制。
 
 const GAME_ID = 'rc-car';
-const VERSION = '1.0.3';
+const VERSION = '1.0.4';
 const TITLE = '遥控车';
 
 const LOG_LIMIT = 20;
@@ -92,8 +93,14 @@ function isPlainObject(value) {
 }
 
 function toFinite(value) {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
 }
 
 function clamp(value, min, max) {
@@ -289,6 +296,7 @@ class RcCarCore {
       if (!rt.command.violated) rt.command.status = 'pending';
       if (rt.command.held) rt.command.lastPressMs = nowMs;
     } else if (rt.phase === PHASE.STOPPED) {
+      rt.stoppedAtMs = nowMs;
       rt.stopCheckAtMs = nowMs + Math.max(0, this.cfg.stopGraceSec) * 1000;
     }
     this._log('info', '已继续', nowMs);
@@ -542,6 +550,8 @@ class RcCarCore {
       pressureLateStartMs: 0,
       pressureLateSamples: [],
       addonNoSensor: false,
+      pressureDeviceId: '',
+      pressureDisconnected: false,
       hasPressure: false,
       pressure: null,
       quat: null,
@@ -550,12 +560,14 @@ class RcCarCore {
       gravity: null,
       vertical: [0, 0, 1],
       headingRaw: 0,
+      imuDeviceId: '',
       hasImu: false,
       lastImuAtMs: 0,
       sensorOnline: false,
       motionSamples: [],
       command: null,
       pendingCheck: null,
+      stoppedAtMs: 0,
       stopCheckAtMs: 0,
       postureBrokenCooldownUntilMs: 0,
       level: 1,
@@ -586,7 +598,7 @@ class RcCarCore {
     rt.sensorWarned = false;
     rt.pressureLateStartMs = 0;
     rt.pressureLateSamples = [];
-    rt.addonNoSensor = false;
+    rt.addonNoSensor = this.cfg.addonMode !== 0 && rt.pressureDisconnected && !!rt.calibDoneAtMs;
   }
 
   // 档位：1..maxLevel。起始电压取 min(shockVoltage, maxVoltage)；增量为 0 时只有 1 档
@@ -714,23 +726,87 @@ class RcCarCore {
       const type = String(event.type || '');
       const name = String(event.name || '');
       const seed = event.seed === true;
+      const devId = event.deviceId != null ? String(event.deviceId).trim() : '';
+      if (type === 'device-event') {
+        const evName = name.toLowerCase();
+        if (evName === 'disconnected' || evName === 'offline' || evName === 'disconnect') {
+          const role = String(event.role || '');
+          const matchesPressure = devId && this.rt.pressureDeviceId
+            ? this.rt.pressureDeviceId === devId
+            : (role === 'sensor' || (!!devId && this.rt.pressureDeviceId === devId));
+          const matchesImu = devId && this.rt.imuDeviceId
+            ? this.rt.imuDeviceId === devId
+            : (role === 'imu' || (!!devId && this.rt.imuDeviceId === devId));
+          if (matchesPressure) this._onPressureDisconnected(nowMs);
+          if (matchesImu) this._onImuDisconnected(nowMs);
+        }
+        continue;
+      }
       if (type === 'sensor') {
-        if (this._isPressureName(name)) this._onPressure(nowMs, toFinite(event.value), false);
+        if (this._isPressureName(name)) {
+          this._onPressure(nowMs, toFinite(event.value), seed, devId);
+        }
         continue;
       }
       if (type !== 'device-property') continue;
-      if (name === 'quat') this._onQuat(nowMs, event.value);
-      else if (name === 'accel') this._onAccel(nowMs, event.value);
-      else if (name === 'gyro') this._onGyro(nowMs, event.value);
-      else if (this._isPressureName(name)) this._onPressure(nowMs, toFinite(event.value), seed);
+      if (name === 'quat') this._onQuat(nowMs, event.value, devId);
+      else if (name === 'accel') this._onAccel(nowMs, event.value, devId);
+      else if (name === 'gyro') this._onGyro(nowMs, event.value, devId);
+      else if (this._isPressureName(name)) this._onPressure(nowMs, toFinite(event.value), seed, devId);
     }
+  }
+
+  _onPressureDisconnected(nowMs) {
+    const rt = this.rt;
+    const hadLivePressure = rt.hasPressure || rt.pressure != null;
+    rt.pressure = null;
+    rt.hasPressure = false;
+    rt.pressureDisconnected = true;
+    rt.addonOk = null;
+    rt.addonBelowSinceMs = 0;
+    rt.addonPromptArmed = true;
+    rt.edgingPhase = null;
+    rt.edgingLatched = false;
+    rt.pressureLateStartMs = 0;
+    rt.pressureLateSamples = [];
+    if (rt.phase === PHASE.CALIBRATING) {
+      rt.calibPressure = [];
+    } else if (this.cfg.addonMode !== 0) {
+      rt.addonNoSensor = true;
+    }
+    if (this.cfg.addonMode !== 0 && hadLivePressure) {
+      this._emitPrompt('sensor_lost', nowMs);
+      this._log('warn', '压力传感器断开，暂停附加规则判定', nowMs);
+    }
+  }
+
+  _markImuOffline(nowMs) {
+    const rt = this.rt;
+    const wasOnline = rt.sensorOnline;
+    rt.sensorOnline = false;
+    rt.lastImuAtMs = nowMs - IMU_OFFLINE_MS - 1;
+    rt.hasImuDropout = true;
+    rt.motionSamples = [];
+    rt.addonBelowSinceMs = 0;
+    rt.stopCheckAtMs = 0;
+    if (wasOnline) {
+      this._emitPrompt('sensor_lost', nowMs);
+      this._log('warn', 'IMU 数据中断，暂停判定', nowMs);
+    }
+  }
+
+  _onImuDisconnected(nowMs) {
+    if (!this.rt.hasImu) return;
+    // 立即失效并清空运动窗口，避免同批后续缓存事件跳过离线/恢复流程
+    this._markImuOffline(nowMs);
   }
 
   _isPressureName(name) {
     return name === 'pressure' || name === 'sphincterPressure';
   }
 
-  _touchImu(nowMs) {
+  _touchImu(nowMs, devId = '') {
+    if (devId) this.rt.imuDeviceId = devId;
     this.rt.hasImu = true;
     this.rt.lastImuAtMs = nowMs;
   }
@@ -748,10 +824,10 @@ class RcCarCore {
     return [0, 0, 1];
   }
 
-  _onQuat(nowMs, value) {
+  _onQuat(nowMs, value, devId = '') {
     const q = decodeQuat(value);
     if (!q) return;
-    this._touchImu(nowMs);
+    this._touchImu(nowMs, devId);
     const rt = this.rt;
     const previous = rt.quat;
     rt.quat = q;
@@ -764,10 +840,10 @@ class RcCarCore {
     }
   }
 
-  _onAccel(nowMs, value) {
+  _onAccel(nowMs, value, devId = '') {
     const accel = decodeVector(value, 3, ACCEL_SCALE);
     if (!accel) return;
-    this._touchImu(nowMs);
+    this._touchImu(nowMs, devId);
     const rt = this.rt;
     rt.accel = accel;
     if (!rt.gravity) rt.gravity = accel.slice();
@@ -788,10 +864,10 @@ class RcCarCore {
     }
   }
 
-  _onGyro(nowMs, value) {
+  _onGyro(nowMs, value, devId = '') {
     const gyro = decodeVector(value, 3, GYRO_SCALE);
     if (!gyro) return;
-    this._touchImu(nowMs);
+    this._touchImu(nowMs, devId);
     const rt = this.rt;
     rt.gyro = gyro;
     const magnitude = Math.hypot(gyro[0], gyro[1], gyro[2]);
@@ -808,12 +884,18 @@ class RcCarCore {
     if (samples.length > MAX_MOTION_SAMPLES) samples.splice(0, samples.length - MAX_MOTION_SAMPLES);
   }
 
-  _onPressure(nowMs, value, seed) {
+  _onPressure(nowMs, value, seed, devId = '') {
     if (value == null) return;
     const rt = this.rt;
+    if (devId) rt.pressureDeviceId = devId;
+    const wasDisconnected = rt.pressureDisconnected;
+    rt.pressureDisconnected = false;
     rt.pressure = value;
     rt.hasPressure = true;
     rt.addonNoSensor = false; // 压力数据到了，附加规则可以从 no-sensor 回到 active
+    if (wasDisconnected && this.cfg.addonMode !== 0) {
+      this._log('info', '压力传感器已恢复', nowMs);
+    }
     if (rt.phase === PHASE.CALIBRATING) {
       rt.calibPressure.push(value);
       if (rt.calibPressure.length > MAX_CALIB_SAMPLES) rt.calibPressure.shift();
@@ -853,10 +935,13 @@ class RcCarCore {
 
   // 动作能量：1 秒滑动窗口内的 |accel| 标准差与 |gyro| 均值。
   // 能量 0..1 = clamp(max(相对阈值的倍数) / 2, 0, 1)：刚到阈值是 0.5，两倍阈值饱和。
-  _motionStats(nowMs) {
+  // afterMs > 0 时严格排除 <= afterMs 的样本（如松开瞬间及之前的爬行样本）。
+  _motionStats(nowMs, afterMs = 0) {
     const rt = this.rt;
     const cutoff = nowMs - MOTION_WINDOW_MS;
-    const rows = rt.motionSamples.filter((row) => row.ts >= cutoff && row.ts <= nowMs);
+    const rows = rt.motionSamples.filter(
+      (row) => row.ts >= cutoff && row.ts <= nowMs && (!(afterMs > 0) || row.ts > afterMs),
+    );
     const accelRows = rows.map((row) => row.a).filter((value) => Number.isFinite(value));
     const gyroRows = rows.map((row) => row.g).filter((value) => Number.isFinite(value));
     const accelStd = stdDev(accelRows);
@@ -908,13 +993,7 @@ class RcCarCore {
     const rt = this.rt;
     const online = rt.hasImu && (nowMs - rt.lastImuAtMs) <= IMU_OFFLINE_MS;
     if (rt.sensorOnline && !online) {
-      this._emitPrompt('sensor_lost', nowMs);
-      this._log('warn', 'IMU 数据中断，暂停判定', nowMs);
-      rt.hasImuDropout = true;
-      this._pushMotionSample(nowMs, null, null); // 断档：避免旧样本继续算在动
-      rt.motionSamples = [];
-      rt.addonBelowSinceMs = 0;
-      rt.stopCheckAtMs = 0;
+      this._markImuOffline(nowMs);
     } else if (!rt.sensorOnline && online) {
       // 恢复后重新给缓冲/窗口，避免刚上线就按过期截止时间判违规
       rt.motionSamples = [];
@@ -926,6 +1005,7 @@ class RcCarCore {
       } else if (rt.phase === PHASE.POSTURE && rt.command) {
         rt.command.deadlineMs = nowMs + Math.max(0, this.cfg.postureSec) * 1000;
       } else if (rt.phase === PHASE.STOPPED) {
+        rt.stoppedAtMs = nowMs;
         rt.stopCheckAtMs = nowMs + Math.max(0, this.cfg.stopGraceSec) * 1000;
       } else if (rt.phase === PHASE.CALIBRATING && rt.hasImuDropout) {
         // 校准期间断线：恢复后重新采满 calibSec，避免拿断档前的旧样本当基线（开局首包不算断线）
@@ -1146,8 +1226,17 @@ class RcCarCore {
 
   _startCommand(nowMs, cmd) {
     const rt = this.rt;
-    // 上一条指令松开后还没到停止检查就被新指令取代：按当前动作当场结算
-    if (rt.pendingCheck) this._resolveStopCheck(nowMs);
+    if (rt.pendingCheck) {
+      // 还在停止缓冲期内就被新指令取代：按中性取消停止检查，避免把刚结束爬行的滑动窗口余波误判为 not-stopped
+      if (rt.stopCheckAtMs && nowMs < rt.stopCheckAtMs) {
+        rt.pendingCheck = null;
+        this._log('debug', '停止缓冲期内收到新指令，取消停止检查', nowMs);
+      } else if (rt.sensorOnline) {
+        this._resolveStopCheck(nowMs);
+      } else {
+        rt.pendingCheck = null;
+      }
+    }
     if (rt.command) this._endCommand(nowMs, 'replaced');
     const isPosture = POSTURE_CMDS.has(cmd);
     const windowMs = Math.max(0, isPosture ? this.cfg.postureSec : this.cfg.reactionSec) * 1000;
@@ -1168,6 +1257,7 @@ class RcCarCore {
     };
     rt.stats.commands += 1;
     rt.phase = isPosture ? PHASE.POSTURE : (TURN_CMDS.has(cmd) ? PHASE.TURNING : PHASE.MOVING);
+    rt.stoppedAtMs = 0;
     rt.stopCheckAtMs = 0;
     rt.addonBelowSinceMs = 0;
     if (isPosture) rt.postureBrokenCooldownUntilMs = 0;
@@ -1227,7 +1317,7 @@ class RcCarCore {
     const rt = this.rt;
     const pending = rt.pendingCheck;
     rt.pendingCheck = null;
-    if (this._motionStats(nowMs).moving) {
+    if (this._motionStats(nowMs, rt.stoppedAtMs).moving) {
       if (pending) rt.stats.violatedCommands += 1;
       this._violate(nowMs, 'not-stopped');
       rt.stopCheckAtMs = nowMs + Math.max(0, this.cfg.reactionSec) * 1000;
@@ -1240,6 +1330,7 @@ class RcCarCore {
   _enterStopped(nowMs) {
     const rt = this.rt;
     rt.phase = PHASE.STOPPED;
+    rt.stoppedAtMs = nowMs;
     rt.stopCheckAtMs = nowMs + Math.max(0, this.cfg.stopGraceSec) * 1000;
   }
 
@@ -1452,6 +1543,7 @@ class RcCarCore {
     rt.calibAccelVecs = [];
     rt.calibGyro = [];
     rt.calibPressure = [];
+    rt.stoppedAtMs = 0;
     rt.stopCheckAtMs = 0;
     rt.postureBrokenCooldownUntilMs = 0;
     rt.addonBelowSinceMs = 0;
@@ -1471,6 +1563,7 @@ class RcCarCore {
     rt.endedAtMs = nowMs;
     rt.command = null;
     rt.pendingCheck = null;
+    rt.stoppedAtMs = 0;
     rt.stopCheckAtMs = 0;
     rt.postureBrokenCooldownUntilMs = 0;
     rt.addonBelowSinceMs = 0;
