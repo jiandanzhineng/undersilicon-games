@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title data-en="Push-up trainer">俯卧撑检测训练</title>
+<script type="application/json" id="game-manifest">
+{
+  "id": "pushup-detection",
+  "title": "俯卧撑检测训练",
+  "description": "用 QTZ 距离阈值识别俯卧撑上下动作。支持无动作惩罚、连击奖励（跳蛋/捶背）与自动锁。",
+  "howTo": "1. 将 QTZ 距离传感器平放在胸口正下方地面，贴好可选电极贴、跳蛋/往复电机与自动锁。\n2. 按身高设好俯身「近距离阈值」与撑起「远距离阈值」：俯身低于近阈值再撑起高于远阈值计 1 次有效俯卧撑。\n3. 连续完成可触发振动奖励，超时不动会触发电击惩罚；规定时限内完成目标个数即解锁。",
+  "version": "2.1.7",
+  "devices": [
+    {
+      "id": "qtz",
+      "label": "QTZ距离传感器",
+      "capabilities": [
+        "distance",
+        "buttonInput",
+        "reporting"
+      ],
+      "required": true
+    },
+    {
+      "id": "lock",
+      "label": "自动锁",
+      "capabilities": [
+        "lock"
+      ],
+      "required": false
+    },
+    {
+      "id": "shock",
+      "label": "电击设备",
+      "capabilities": [
+        "shock"
+      ],
+      "required": false
+    },
+    {
+      "id": "vibrator",
+      "label": "跳蛋",
+      "capabilities": [
+        "strength"
+      ],
+      "required": false
+    },
+    {
+      "id": "pj01",
+      "label": "捶背器",
+      "capabilities": [
+        "strength"
+      ],
+      "required": false
+    }
+  ],
+  "params": [
+    {
+      "key": "duration",
+      "type": "number",
+      "default": 15,
+      "label": "游戏时长",
+      "unit": "分钟",
+      "description": "训练总时长",
+      "group": "core",
+      "min": 1,
+      "max": 120,
+      "step": 1
+    },
+    {
+      "key": "targetCount",
+      "type": "number",
+      "default": 30,
+      "label": "目标数量",
+      "unit": "个",
+      "description": "需要完成的俯卧撑次数",
+      "group": "core",
+      "min": 1,
+      "max": 500,
+      "step": 1,
+      "recommended": "20–50"
+    },
+    {
+      "key": "downThreshold",
+      "type": "number",
+      "default": 15,
+      "label": "下降阈值",
+      "unit": "cm",
+      "description": "距离小于此值视为「下去」到位",
+      "group": "difficulty",
+      "min": 1,
+      "max": 100,
+      "step": 1,
+      "recommended": "按实测调整"
+    },
+    {
+      "key": "upThreshold",
+      "type": "number",
+      "default": 35,
+      "label": "上升阈值",
+      "unit": "cm",
+      "description": "距离大于此值视为「起来」到位，应大于下降阈值",
+      "group": "difficulty",
+      "min": 1,
+      "max": 150,
+      "step": 1
+    },
+    {
+      "key": "idleTimeLimit",
+      "type": "number",
+      "default": 15,
+      "label": "无动作惩罚时限",
+      "unit": "秒",
+      "description": "超过此秒数无有效动作则触发惩罚",
+      "group": "punish",
+      "min": 3,
+      "max": 120,
+      "step": 1
+    },
+    {
+      "key": "shockIntensity",
+      "type": "number",
+      "default": 15,
+      "label": "电击强度",
+      "unit": "V",
+      "description": "惩罚电击电压",
+      "group": "punish",
+      "min": 1,
+      "max": 50,
+      "step": 1,
+      "device": "shock"
+    },
+    {
+      "key": "shockDuration",
+      "type": "number",
+      "default": 3,
+      "label": "电击时长",
+      "unit": "秒",
+      "description": "单次电击时间",
+      "group": "punish",
+      "min": 0.5,
+      "max": 10,
+      "step": 0.5,
+      "device": "shock",
+      "required": false
+    },
+    {
+      "key": "randomIntensityRange",
+      "type": "number",
+      "default": 10,
+      "label": "强度随机幅度",
+      "unit": "±V",
+      "description": "电击强度在基础值上下随机偏移",
+      "group": "advanced",
+      "min": 0,
+      "max": 30,
+      "step": 1,
+      "device": "shock",
+      "required": false
+    },
+    {
+      "key": "randomDurationRange",
+      "type": "number",
+      "default": 1,
+      "label": "时长随机幅度",
+      "unit": "±秒",
+      "description": "电击时长随机偏移",
+      "group": "advanced",
+      "min": 0,
+      "max": 5,
+      "step": 0.5,
+      "device": "shock",
+      "required": false
+    },
+    {
+      "key": "rewardTriggerCount",
+      "type": "number",
+      "default": 3,
+      "label": "奖励连击数",
+      "unit": "次",
+      "description": "连续完成多少个触发奖励",
+      "group": "reward",
+      "min": 1,
+      "max": 50,
+      "step": 1,
+      "device": "vibrator"
+    },
+    {
+      "key": "rewardTriggerProbability",
+      "type": "number",
+      "default": 100,
+      "label": "奖励触发概率",
+      "unit": "%",
+      "description": "达到连击后实际发放奖励的概率",
+      "group": "reward",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "device": "vibrator",
+      "required": false
+    },
+    {
+      "key": "vibratorIntensity",
+      "type": "number",
+      "default": 100,
+      "label": "跳蛋强度",
+      "description": "奖励时跳蛋强度",
+      "group": "reward",
+      "min": 0,
+      "max": 255,
+      "step": 1,
+      "device": "vibrator"
+    },
+    {
+      "key": "vibratorDuration",
+      "type": "number",
+      "default": 15,
+      "label": "跳蛋时长",
+      "unit": "秒",
+      "description": "奖励振动持续时间",
+      "group": "reward",
+      "min": 1,
+      "max": 120,
+      "step": 1,
+      "device": "vibrator",
+      "required": false
+    },
+    {
+      "key": "pj01Duration",
+      "type": "number",
+      "default": 5,
+      "label": "捶背时长",
+      "unit": "秒",
+      "description": "奖励时捶背器工作时长",
+      "group": "reward",
+      "min": 1,
+      "max": 60,
+      "step": 1,
+      "device": "pj01",
+      "required": false
+    },
+    {
+      "key": "enableVoice",
+      "type": "boolean",
+      "default": true,
+      "label": "语音提示",
+      "description": "开启计数与惩罚语音",
+      "group": "core"
+    }
+  ],
+  "i18n": {
+    "en": {
+      "title": "Push-up trainer",
+      "description": "Uses QTZ distance thresholds to detect push-up up/down. Idle punish, combo rewards (vibe / back-pat), and auto lock.",
+      "howTo": "1. Lay the QTZ distance sensor flat on the floor directly beneath your chest. Set up any optional electrode pads, vibrator or reciprocating motor, and auto lock.\n2. Set the near threshold for lowering and the far threshold for rising based on your height. Going below the near threshold, then above the far threshold, counts as one push-up.\n3. Consecutive reps can earn vibration rewards; inactivity can trigger a shock penalty. Reach the target count within the time limit to unlock.",
+      "devices": {
+        "qtz": "QTZ distance sensor",
+        "lock": "Auto lock",
+        "shock": "Shock device",
+        "vibrator": "Vibrator",
+        "pj01": "Back-pat motor"
+      },
+      "params": {
+        "duration": "Duration",
+        "targetCount": "Target count",
+        "downThreshold": "Down threshold",
+        "upThreshold": "Up threshold",
+        "idleTimeLimit": "Idle punish timeout",
+        "shockIntensity": "Shock intensity",
+        "shockDuration": "Shock duration",
+        "randomIntensityRange": "Intensity jitter",
+        "randomDurationRange": "Duration jitter",
+        "rewardTriggerCount": "Reward combo",
+        "rewardTriggerProbability": "Reward chance",
+        "vibratorIntensity": "Vibe intensity",
+        "vibratorDuration": "Vibe duration",
+        "pj01Duration": "Back-pat duration",
+        "enableVoice": "Voice prompts"
+      },
+      "paramDescriptions": {
+        "duration": "Total training duration.",
+        "targetCount": "Push-ups required.",
+        "downThreshold": "Distance below this counts as the down position.",
+        "upThreshold": "Distance above this counts as the up position. Must be greater than down.",
+        "idleTimeLimit": "Idle seconds before a punish fires.",
+        "shockIntensity": "Punish shock voltage.",
+        "shockDuration": "Duration of one shock.",
+        "randomIntensityRange": "Random offset around the base shock intensity.",
+        "randomDurationRange": "Random offset around the shock duration.",
+        "rewardTriggerCount": "Combo count that can trigger a reward.",
+        "rewardTriggerProbability": "Chance to actually grant a reward after the combo.",
+        "vibratorIntensity": "Vibrator intensity for rewards.",
+        "vibratorDuration": "Reward vibration duration.",
+        "pj01Duration": "Back-pat duration for rewards.",
+        "enableVoice": "Play count and punish voice lines."
+      },
+      "paramUnits": {
+        "duration": "min",
+        "shockDuration": "s",
+        "idleTimeLimit": "s",
+        "vibratorDuration": "s",
+        "pj01Duration": "s",
+        "targetCount": "count",
+        "rewardTriggerCount": "reps",
+        "randomDurationRange": "±s"
+      }
+    }
+  }
+}
+</script>
+<script src="/bridge-api/device-api-bridge.js"></script>
+<script src="/bridge-api/game-i18n.js"></script>
+<style>
+  :root { color-scheme: light dark; --primary:#6366f1; --secondary:#10b981; --ok:#16a34a; --warn:#f59e0b; --err:#ef4444; --muted:#64748b; --bg1:#eef2ff; --bg2:#fff7ed; --cardBg:#ffffff; }
+  html, body { height: 100%; }
+  body { font-family: system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial, "Noto Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; margin: 0; padding: 16px; box-sizing: border-box; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: linear-gradient(90deg, var(--bg1), var(--bg2)); padding: 12px; border-radius: 12px; flex-wrap: wrap; }
+  .title { display:flex; align-items:center; gap:8px; flex-wrap: wrap; }
+  .pill { display: inline-block; padding: 3px 10px; border-radius: 999px; background: #eee; color: #333; font-size: 12px; }
+  main { margin-top: 12px; display: grid; grid-template-columns: 1fr; gap: 12px; }
+  .card { border: 1px solid #e5e7eb; border-radius: 10px; padding: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+  .section-title { margin: 0 0 8px; font-size: 15px; color: var(--muted); }
+  .actions { display: flex; gap: 8px; }
+  button { padding: 10px 14px; border-radius: 8px; border: 1px solid #cbd5e1; background: #f8fafc; cursor: pointer; }
+  button.primary { background: var(--primary); color: white; border-color: #1d4ed8; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; background:#eef2ff; color:#1d4ed8; }
+  .progress { height:10px; background:#e5e7eb; border-radius:6px; overflow:hidden; }
+  .bar { height:100%; width:0; background: linear-gradient(90deg, var(--primary), var(--secondary)); transition: width .3s ease; }
+  .stat { display:flex; gap:8px; align-items:center; }
+  .device-grid { display:grid; grid-template-columns: repeat(2, 1fr); gap:10px; }
+  .device-card { border:1px solid #e5e7eb; border-radius:8px; padding:10px; }
+  .device-card .device-title { font-size:16px; font-weight:600; color:#0f172a; }
+  .device-card .device-value { font-size:14px; }
+  .device-card.warn { border-color: var(--warn); background:#fffbeb; }
+  .chips { display:flex; gap:8px; flex-wrap:wrap; }
+  .chip { display:inline-block; padding:6px 10px; border-radius:999px; background:#eef2ff; color:#1d4ed8; border:1px solid #dbeafe; font-size:13px; }
+  .chip.alt { background:#ecfdf5; color:var(--secondary); border-color:#d1fae5; }
+  .chip .num { font-weight:600; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .err { color: var(--err); }
+  #logs { max-height:180px; overflow:auto; margin:0; padding-left:16px; }
+  #logs li { line-height:1.6; }
+  #logs li.info { color: var(--muted); }
+  #logs li.warn { color: var(--warn); }
+  #logs li.error, #logs li.err { color: var(--err); }
+  @media (max-width: 768px) { body { padding: 0; } .card { border-radius: 0; box-shadow:none; } button { width:100%; } }
+</style>
+</head>
+<body>
+  <header>
+    <div class="title">
+      <h2 style="margin:0;" data-en="Push-up trainer">俯卧撑检测训练</h2>
+      <span class="pill"><span data-en="Running:">运行：</span><span data-bind="running">false</span></span>
+      <span class="pill"><span data-en="Started:">开始：</span><span data-bind="startTime">-</span></span>
+      <span class="pill"><span data-en="Left:">剩余：</span><span data-bind="remainText">-</span></span>
+    </div>
+    <div style="min-width:180px;">
+      <div class="progress"><div id="countBar" class="bar"></div></div>
+      <div style="font-size:12px; color:var(--muted);"><span data-en="Completion">完成率</span> <span data-bind="completionRate">0</span>%</div>
+    </div>
+  </header>
+  <main>
+    <section class="card">
+      <h3 class="section-title" data-en="Progress">进度</h3>
+      <div class="stat">
+        <div data-en="Count">次数</div>
+        <div><strong data-bind="completedCount">0</strong> / <span data-bind="targetCount">0</span></div>
+        <div class="badge" style="margin-left:auto;"><span data-en="Phase:">阶段：</span><span data-bind="phase">-</span></div>
+      </div>
+      <div class="progress" style="margin-top:8px;"><div id="countInlineBar" class="bar"></div></div>
+      <div class="stat"><div data-en="Distance">当前距离</div><div><span data-bind="currentDistance">0</span> cm</div></div>
+      <div class="stat warn"><div data-en="Idle">无动作</div><div><span data-bind="idleSec">0</span> <span data-en="s">秒</span></div></div>
+      <div class="actions" style="margin-top:8px;">
+        <button class="primary" data-action="pause"><span data-bind="btnText" data-en="Pause">暂停</span></button>
+      </div>
+    </section>
+    <section class="card">
+      <h3 class="section-title" data-en="Devices">设备状态</h3>
+      <div class="device-grid">
+        <div class="device-card" data-class="isLocked:warn">
+          <div class="device-title" data-en="Auto lock">自动锁</div>
+          <div class="device-value"><span data-bind="isLockedText">锁定</span></div>
+        </div>
+        <div class="device-card" data-class="shocking:warn">
+          <div class="device-title" data-en="Shock">电击</div>
+          <div class="device-value"><span data-bind="shockingText">空闲</span></div>
+        </div>
+        <div class="device-card" data-class="vibratorOn:warn">
+          <div class="device-title" data-en="Vibrator">跳蛋</div>
+          <div class="device-value"><span data-bind="vibratorOnText">待机</span></div>
+        </div>
+        <div class="device-card" data-class="pj01On:warn">
+          <div class="device-title" data-en="Back-pat">捶背</div>
+          <div class="device-value"><span data-bind="pj01OnText">关闭</span></div>
+        </div>
+      </div>
+      <div class="chips" style="margin-top:10px;">
+        <span class="chip"><span data-en="Punish">惩罚</span> <span class="num" data-bind="punishmentCount">0</span></span>
+        <span class="chip alt"><span data-en="Reward">奖励</span> <span class="num" data-bind="rewardCount">0</span></span>
+      </div>
+    </section>
+    <section class="card">
+      <h3 class="section-title" data-en="Logs (last 10)">日志（最近 10 条）</h3>
+      <ul id="logs"></ul>
+    </section>
+    <section class="card">
+      <h3 class="section-title" data-en="Hint">提示</h3>
+      <p style="margin:0;"><span data-bind="statusText">-</span></p>
+    </section>
+  </main>
+  <script src="i18n.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>斗地主</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <script type="application/json" id="game-manifest">
+    {"id":"doudizhu-room","title":"斗地主","description":"三人在线斗地主","version":"1.0.1","devices":[{"id":"punish","capabilities":["shock"],"required":true}],"params":[],"permissions":["room","device:room-action"]}
+  </script>
+  <main id="app" aria-label="斗地主"></main>
+  <script src="room-sdk.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>

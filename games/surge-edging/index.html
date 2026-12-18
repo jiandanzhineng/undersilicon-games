@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>气压突变寸止</title>
+<script type="application/json" id="game-manifest">
+{
+  "id": "surge-edging",
+  "title": "气压突变寸止",
+  "description": "三阶段寸止改版，不用微调气压，不怕漏气，末尾增加倒计时",
+  "howTo": "1. 佩戴寸止一体机（或气压传感器 + 刺激器），无需反复校准固定绝对气压，不怕轻微漏气。\n2. 平静期震动缓慢增强；系统实时捕捉短时间内的「气压突然抬升」，判定临近边缘立即停振（可选电击）并等待压力回落冷却。\n3. 循环多轮直至总倒计时结束，末尾冲刺后自动解锁。",
+  "version": "1.4.6",
+  "runtime": "host",
+  "core": "game-core.js",
+  "devices": [
+    {
+      "id": "sensor",
+      "label": "气压传感器",
+      "capabilities": [
+        "sphincterPressure",
+        "reporting"
+      ],
+      "required": true
+    },
+    {
+      "id": "motor",
+      "label": "TD01刺激器",
+      "capabilities": [
+        "strength"
+      ],
+      "required": true
+    },
+    {
+      "id": "punish",
+      "label": "电击惩罚设备",
+      "capabilities": [
+        "shock"
+      ],
+      "required": false
+    },
+    {
+      "id": "lock",
+      "label": "自动锁",
+      "capabilities": [
+        "lock"
+      ],
+      "required": false
+    }
+  ],
+  "params": [
+    {
+      "key": "duration",
+      "type": "number",
+      "default": 20,
+      "label": "游戏时长",
+      "unit": "分钟",
+      "description": "整局持续时长",
+      "group": "core",
+      "min": 1,
+      "max": 180,
+      "step": 1
+    },
+    {
+      "key": "endCalmLock",
+      "type": "number",
+      "default": 60,
+      "label": "结束前起飞期",
+      "unit": "秒",
+      "description": "结束前进入高强度「起飞」阶段的时长",
+      "group": "core",
+      "min": 0,
+      "max": 600,
+      "step": 5,
+      "recommended": "30-90"
+    },
+    {
+      "key": "surgeWindowSec",
+      "type": "number",
+      "default": 1.5,
+      "label": "突变检测窗口",
+      "unit": "秒",
+      "description": "在多长时间内比较气压的升高幅度。窗口越长，缓慢的升高也会被当成突变，越灵敏",
+      "group": "advanced",
+      "min": 0.5,
+      "max": 5.0,
+      "step": 0.5,
+      "required": false
+    },
+    {
+      "key": "surgeRiseKpa",
+      "type": "number",
+      "default": 1.0,
+      "label": "突变抬升阈值",
+      "unit": "kPa",
+      "description": "气压在短时间内突然升高超过这个值，就判定为接近边缘并立即停止刺激。越小越灵敏",
+      "group": "core",
+      "min": 0.2,
+      "max": 5.0,
+      "step": 0.1
+    },
+    {
+      "key": "midOffsetKpa",
+      "type": "number",
+      "default": 0.8,
+      "label": "中间压偏移",
+      "unit": "kPa",
+      "description": "每次边缘后，把「兴奋阶段」门槛设为这次峰值减去该值，越大越早进入兴奋阶段",
+      "group": "advanced",
+      "min": 0.1,
+      "max": 3.0,
+      "step": 0.1,
+      "required": false
+    },
+    {
+      "key": "maxMotorIntensity",
+      "type": "number",
+      "default": 50,
+      "label": "TD01最大强度",
+      "description": "刺激强度上限（1–255）。男用 TD 超过 50 可能断联，请谨慎",
+      "group": "difficulty",
+      "min": 1,
+      "max": 255,
+      "step": 1,
+      "device": "motor"
+    },
+    {
+      "key": "lowPressureDelay",
+      "type": "number",
+      "default": 10,
+      "label": "冷却延迟",
+      "unit": "秒",
+      "description": "每次边缘后完全停止刺激的时长",
+      "group": "advanced",
+      "min": 0,
+      "max": 60,
+      "step": 1,
+      "required": false
+    },
+    {
+      "key": "maxEdgeSec",
+      "type": "number",
+      "default": 10,
+      "label": "边缘期最长时长",
+      "unit": "秒",
+      "description": "边缘期最长持续时间，超时强制进入冷却，防止意外压力波动导致锁死在边缘期",
+      "group": "advanced",
+      "min": 1,
+      "max": 60,
+      "step": 1,
+      "required": false
+    },
+    {
+      "key": "gradualIncrease",
+      "type": "number",
+      "default": 2,
+      "label": "平静期缓升",
+      "unit": "每秒",
+      "description": "平静阶段强度每秒最多上升多少",
+      "group": "advanced",
+      "min": 0.1,
+      "max": 50,
+      "step": 0.5,
+      "required": false
+    },
+    {
+      "key": "randomPercent",
+      "type": "number",
+      "default": 0,
+      "label": "强度随机扰动",
+      "unit": "%",
+      "description": "目标强度随机波动百分比",
+      "group": "advanced",
+      "min": 0,
+      "max": 50,
+      "step": 1,
+      "required": false
+    },
+    {
+      "key": "minSurgeMs",
+      "type": "number",
+      "default": 100,
+      "label": "突变最短持续",
+      "unit": "毫秒",
+      "description": "突变需连续保持至少此时长才计数，滤除单点尖刺",
+      "group": "advanced",
+      "min": 50,
+      "max": 1500,
+      "step": 10,
+      "required": false
+    },
+    {
+      "key": "sendIntervalMs",
+      "type": "number",
+      "default": 1000,
+      "label": "强度下发间隔",
+      "unit": "毫秒",
+      "description": "多久给 TD01 发一次强度。设备响应有延迟时可调大；边缘时的停止命令会立即发送",
+      "group": "advanced",
+      "min": 200,
+      "max": 5000,
+      "step": 50,
+      "required": false
+    },
+    {
+      "key": "midDelay",
+      "type": "number",
+      "default": 5,
+      "label": "中期防回落时长",
+      "unit": "秒",
+      "description": "进入兴奋阶段后至少保持多少秒，避免语音来回切换",
+      "group": "advanced",
+      "min": 0,
+      "max": 20,
+      "step": 1,
+      "required": false
+    },
+    {
+      "key": "midIntensityMin",
+      "type": "number",
+      "default": 5,
+      "label": "中期强度下限",
+      "description": "兴奋阶段压力越高强度越低，最低降到这个值",
+      "group": "advanced",
+      "min": 0,
+      "max": 10,
+      "step": 1,
+      "required": false
+    },
+    {
+      "key": "midIntensityMax",
+      "type": "number",
+      "default": 20,
+      "label": "中期强度上限",
+      "description": "刚进入兴奋阶段时的强度，压力越高逐渐降到下限。须在 10 到 TD01 最大强度之间，否则自动取 20（不超过最大强度）",
+      "group": "advanced",
+      "min": 10,
+      "max": 100,
+      "step": 1,
+      "required": false
+    },
+    {
+      "key": "shockVoltage",
+      "type": "number",
+      "default": 20,
+      "label": "电击强度",
+      "unit": "V",
+      "description": "突变进入边缘期时电击电压",
+      "group": "punish",
+      "min": 1,
+      "max": 50,
+      "step": 1,
+      "device": "punish"
+    },
+    {
+      "key": "shockDuration",
+      "type": "number",
+      "default": 3,
+      "label": "电击持续",
+      "unit": "秒",
+      "description": "单次电击时间",
+      "group": "advanced",
+      "min": 0.5,
+      "max": 10,
+      "step": 0.5,
+      "device": "punish",
+      "required": false
+    },
+    {
+      "key": "voiceEnabled",
+      "type": "boolean",
+      "default": true,
+      "label": "语音提示",
+      "description": "开启语音播报",
+      "group": "core"
+    }
+  ],
+  "i18n": {
+    "en": {
+      "title": "Pressure surge edging",
+      "description": "A three-stage edging variant. No need to fine-tune pressure and no worry about leaks, with a countdown added at the end.",
+      "howTo": "1. Put on the CunZhi-01 all-in-one unit (or an air-pressure sensor and stimulator). You do not need to recalibrate a fixed pressure threshold, and small leaks are fine.\n2. Vibration rises slowly during the calm phase. A sudden rise in pressure signals that you are near the edge: vibration stops immediately, an optional shock is triggered, and the game waits for pressure to fall.\n3. Repeat until the overall timer expires. The lock opens automatically after the final sprint.",
+      "devices": {
+        "sensor": "Air-pressure sensor",
+        "motor": "TD01 stimulator",
+        "punish": "Shock punisher",
+        "lock": "Auto lock"
+      },
+      "params": {
+        "duration": "Duration",
+        "endCalmLock": "Takeoff before end",
+        "surgeWindowSec": "Surge detection window",
+        "surgeRiseKpa": "Surge rise threshold",
+        "midOffsetKpa": "Mid pressure offset",
+        "maxMotorIntensity": "TD01 max intensity",
+        "lowPressureDelay": "Cooldown delay",
+        "maxEdgeSec": "Max edge duration",
+        "gradualIncrease": "Calm-phase ramp",
+        "randomPercent": "Intensity jitter",
+        "minSurgeMs": "Min surge duration",
+        "sendIntervalMs": "Intensity send interval",
+        "midDelay": "Mid-stage hold time",
+        "midIntensityMin": "Mid intensity floor",
+        "midIntensityMax": "Mid intensity ceiling",
+        "shockVoltage": "Shock intensity",
+        "shockDuration": "Shock duration",
+        "voiceEnabled": "Voice prompts"
+      },
+      "paramDescriptions": {
+        "duration": "Round duration.",
+        "endCalmLock": "Length of the high-intensity takeoff stage before the end.",
+        "surgeWindowSec": "Time window over which the pressure rise is measured. A longer window also treats slow rises as surges, making detection more sensitive.",
+        "surgeRiseKpa": "If pressure rises above this value within a short time, it counts as near-edge and stimulation stops at once. Lower is more sensitive.",
+        "midOffsetKpa": "After each edge, the excited-stage threshold is set to that peak minus this offset. Larger enters the excited stage sooner.",
+        "maxMotorIntensity": "Stimulation cap (1–255). Male TD may disconnect over 50.",
+        "lowPressureDelay": "How long stimulation fully stops after each edge.",
+        "maxEdgeSec": "Max time in the edge stage. Going over forces cooldown so an accidental pressure swing cannot lock the game in the edge stage.",
+        "gradualIncrease": "Max intensity rise per second during the calm stage.",
+        "randomPercent": "Random percent jitter on target intensity.",
+        "minSurgeMs": "A surge must last at least this long to count, filtering out single-point spikes.",
+        "sendIntervalMs": "How often intensity is sent to TD01. Raise it if the device responds slowly; the edge stop command is sent immediately.",
+        "midDelay": "Minimum time to stay in the excited stage to avoid voice lines switching back and forth.",
+        "midIntensityMin": "In the excited stage, higher pressure lowers intensity down to this floor.",
+        "midIntensityMax": "Intensity at the moment the excited stage starts; it falls toward the floor as pressure rises. Must be between 10 and the TD01 max intensity, otherwise it defaults to 20 (capped at max intensity).",
+        "shockVoltage": "Shock voltage when a surge enters the edge stage.",
+        "shockDuration": "Duration of one shock.",
+        "voiceEnabled": "Play voice lines."
+      },
+      "paramUnits": {
+        "duration": "min",
+        "endCalmLock": "s",
+        "surgeWindowSec": "s",
+        "lowPressureDelay": "s",
+        "maxEdgeSec": "s",
+        "gradualIncrease": "/s",
+        "minSurgeMs": "ms",
+        "sendIntervalMs": "ms",
+        "midDelay": "s",
+        "shockDuration": "s"
+      }
+    }
+  }
+}
+</script>
+<script src="/bridge-api/device-api-bridge.js"></script>
+<script src="/bridge-api/game-runtime-bridge.js"></script>
+<style>
+  :root{--bg:#f8fafc;--card:#fff;--text:#1e293b;--sub:#64748b;--border:#e2e8f0;--primary:#3b82f6;--danger:#ef4444;--warn:#f59e0b;--ok:#22c55e;}
+  body{margin:0;padding:16px;font-family:-apple-system,system-ui,sans-serif;background:var(--bg);color:var(--text);line-height:1.5;}
+  .container{max-width:600px;margin:0 auto;display:grid;gap:16px;}
+  header{display:flex;justify-content:space-between;align-items:center;}
+  h1{margin:0;font-size:1.25rem;font-weight:700;}
+  .badge{padding:4px 10px;border-radius:99px;font-size:0.85rem;background:#eff6ff;color:var(--primary);font-weight:500;}
+  .card{background:var(--card);border-radius:16px;padding:20px;box-shadow:0 1px 3px rgba(0,0,0,0.05);border:1px solid var(--border);}
+  .grid-2{display:grid;grid-template-columns:1fr 1fr;gap:20px;}
+  .metric{display:flex;flex-direction:column;}
+  .label{font-size:0.85rem;color:var(--sub);margin-bottom:4px;}
+  .value{font-size:2rem;font-weight:700;line-height:1.1;}
+  .progress{height:8px;background:#f1f5f9;border-radius:4px;overflow:hidden;margin-top:8px;}
+  .bar{height:100%;background:var(--primary);transition:width .3s;}
+  .bar.p{background:linear-gradient(90deg,#3b82f6,#06b6d4);}
+  .bar.i{background:linear-gradient(90deg,#8b5cf6,#ec4899);}
+  .actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:10px;margin-top:10px;}
+  button{border:1px solid var(--border);background:#fff;padding:12px;border-radius:10px;font-weight:600;color:var(--text);cursor:pointer;font-size:0.9rem;transition:all 0.2s;}
+  button:active{background:#f1f5f9;transform:scale(0.98);}
+  button.primary{background:var(--primary);color:#fff;border:none;}
+  button.danger{color:var(--danger);border-color:#fee2e2;}
+  canvas{width:100%;height:200px;background:#f8fafc;border-radius:8px;border:1px solid var(--border);margin:10px 0;}
+  .adjust{display:flex;justify-content:space-between;background:#f1f5f9;padding:8px;border-radius:8px;font-size:0.85rem;}
+  .adjust div{display:flex;align-items:center;gap:8px;}
+  .btn-sm{width:28px;height:28px;padding:0;display:flex;align-items:center;justify-content:center;border-radius:6px;background:#fff;}
+  ul#logs{list-style:none;margin:0;padding:0;height:120px;overflow-y:auto;font-size:0.8rem;color:var(--sub);border-top:1px solid var(--border);padding-top:8px;}
+  li{padding:2px 0;border-bottom:1px dashed #f1f5f9;}
+  .stat-row{display:flex;gap:15px;font-size:0.85rem;color:var(--sub);margin-bottom:8px;flex-wrap:wrap;}
+  .stat-row b{color:var(--text);}
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <div>
+      <h1 data-bind="title">气压突变寸止</h1>
+      <div style="font-size:0.8rem;color:var(--sub)">Started: <span data-bind="startTime">-</span></div>
+    </div>
+    <div class="badge" data-bind="statusText">Ready</div>
+  </header>
+  <div class="card">
+    <div class="grid-2">
+      <div class="metric">
+        <span class="label">当前压力 (Avg: <span data-bind="averagePressure">0</span>)</span>
+        <span class="value" data-bind="currentPressure">0</span>
+        <div class="progress"><div id="pBar" class="bar p" style="width:0%"></div></div>
+      </div>
+      <div class="metric">
+        <span class="label">当前强度 (Tgt: <span data-bind="targetIntensity">0</span>)</span>
+        <span class="value" data-bind="currentIntensity">0</span>
+        <div class="progress"><div id="iBar" class="bar i" style="width:0%"></div></div>
+      </div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="actions">
+      <button class="primary" data-action="pause"><span data-bind="btnText">暂停</span></button>
+      <button class="danger" data-action="shockOnce">⚡ 电击</button>
+    </div>
+  </div>
+  <div class="card">
+    <div class="stat-row">
+      <span>中间压力: <b data-bind="midPressure">50</b></span>
+      <span>当前峰值: <b data-bind="edgePeak">0</b></span>
+      <span>最近触发峰值: <b data-bind="lastEdgePeak">0</b></span>
+    </div>
+    <canvas id="chart"></canvas>
+    <div class="adjust">
+      <div><span>中间压力微调</span><button class="btn-sm" data-adjust="mid" data-val="-0.1">-</button><button class="btn-sm" data-adjust="mid" data-val="0.1">+</button></div>
+      <div class="muted" style="color:var(--sub)">下次边缘期自动校准</div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="stat-row">
+      <span>边缘次数: <b data-bind="edgingCount">0</b></span>
+      <span>电击次数: <b data-bind="shockCount">0</b></span>
+      <span>剩余时间: <b data-bind="remainingSec">0:00</b></span>
+    </div>
+    <ul id="logs"></ul>
+  </div>
+</div>
+<script src="game.js"></script>
+</body>
+</html>

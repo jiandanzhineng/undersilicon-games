@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title data-en="Pressure edging 3-stage">气压寸止3阶段升级版</title>
+<script type="application/json" id="game-manifest">
+{
+  "id": "pressure-edging-v2",
+  "title": "气压寸止3阶段升级版",
+  "description": "平静→中期→边缘三阶段状态机：按压力与时间窗调节 TD01，超阈值电击。比基础版多「中间兴奋压」与结束前起飞期。",
+  "howTo": "1. 佩戴寸止一体机（或气压传感器 + 刺激器），设定「中间兴奋压」与更高的「临界压」。\n2. 平静期逐步加力 → 进入中间压智能控速维持边缘刺激 → 突破临界压停振并电击，冷却回落后进入下一轮。\n3. 倒计时临近结束进入「起飞期」冲刺，时间到自动停机解锁。",
+  "version": "2.2.5",
+  "runtime": "host",
+  "core": "game-core.js",
+  "devices": [
+    {
+      "id": "sensor",
+      "label": "气压传感器",
+      "capabilities": [
+        "sphincterPressure",
+        "reporting"
+      ],
+      "required": true
+    },
+    {
+      "id": "motor",
+      "label": "TD01刺激器",
+      "capabilities": [
+        "strength"
+      ],
+      "required": true
+    },
+    {
+      "id": "punish",
+      "label": "电击惩罚设备",
+      "capabilities": [
+        "shock"
+      ],
+      "required": false
+    },
+    {
+      "id": "lock",
+      "label": "自动锁",
+      "capabilities": [
+        "lock"
+      ],
+      "required": false
+    }
+  ],
+  "params": [
+    {
+      "key": "duration",
+      "type": "number",
+      "default": 20,
+      "label": "游戏时长",
+      "unit": "分钟",
+      "description": "整局持续时长",
+      "group": "core",
+      "min": 1,
+      "max": 180,
+      "step": 1
+    },
+    {
+      "key": "endCalmLock",
+      "type": "number",
+      "default": 60,
+      "label": "结束前起飞期",
+      "unit": "秒",
+      "description": "结束前进入高强度「起飞」阶段的时长",
+      "group": "core",
+      "min": 0,
+      "max": 600,
+      "step": 5,
+      "recommended": "30–90"
+    },
+    {
+      "key": "criticalPressure",
+      "type": "number",
+      "default": 20,
+      "label": "临界气压",
+      "unit": "kPa",
+      "description": "边缘上限，超过会惩罚并回落",
+      "group": "core",
+      "min": 1,
+      "max": 100,
+      "step": 0.1
+    },
+    {
+      "key": "midPressure",
+      "type": "number",
+      "default": 19.2,
+      "label": "中间兴奋压力",
+      "unit": "kPa",
+      "description": "进入「中期/兴奋」阶段的压力门槛，应低于临界气压",
+      "group": "core",
+      "min": 1,
+      "max": 100,
+      "step": 0.1,
+      "recommended": "比临界低 0.5–1.0"
+    },
+    {
+      "key": "maxMotorIntensity",
+      "type": "number",
+      "default": 255,
+      "label": "TD01最大强度",
+      "description": "刺激强度上限（1–255）。男用 TD 超过 50 可能断联，请谨慎",
+      "group": "core",
+      "min": 1,
+      "max": 255,
+      "step": 1,
+      "device": "motor"
+    },
+    {
+      "key": "lowPressureDelay",
+      "type": "number",
+      "default": 5,
+      "label": "低压延迟",
+      "unit": "秒",
+      "description": "压力偏低多久后才抬高强度",
+      "group": "difficulty",
+      "min": 0,
+      "max": 60,
+      "step": 1,
+      "required": false
+    },
+    {
+      "key": "rampRate",
+      "type": "number",
+      "default": 2,
+      "label": "强度递增上限",
+      "unit": "每秒",
+      "description": "强度每秒最多增加多少",
+      "group": "difficulty",
+      "min": 0.1,
+      "max": 50,
+      "step": 0.1,
+      "required": false
+    },
+    {
+      "key": "sensitivity",
+      "type": "number",
+      "default": 15,
+      "label": "压力敏感度",
+      "description": "压力变化对强度调节的影响系数，越大反应越灵敏",
+      "group": "difficulty",
+      "min": 0.1,
+      "max": 100,
+      "step": 0.1,
+      "recommended": "10–20",
+      "required": false
+    },
+    {
+      "key": "randomPercent",
+      "type": "number",
+      "default": 0,
+      "label": "强度随机扰动",
+      "unit": "%",
+      "description": "目标强度随机波动百分比",
+      "group": "advanced",
+      "min": 0,
+      "max": 50,
+      "step": 1,
+      "required": false
+    },
+    {
+      "key": "gradualIncrease",
+      "type": "number",
+      "default": 2,
+      "label": "延迟后逐步提升",
+      "unit": "每秒",
+      "description": "低压延迟后强度每秒抬升幅度",
+      "group": "difficulty",
+      "min": 0,
+      "max": 50,
+      "step": 0.5,
+      "required": false
+    },
+    {
+      "key": "shockVoltage",
+      "type": "number",
+      "default": 20,
+      "label": "电击强度",
+      "unit": "V",
+      "description": "超临界时电击电压",
+      "group": "punish",
+      "min": 1,
+      "max": 50,
+      "step": 1,
+      "device": "punish"
+    },
+    {
+      "key": "shockDuration",
+      "type": "number",
+      "default": 3,
+      "label": "电击持续",
+      "unit": "秒",
+      "description": "单次电击时间",
+      "group": "punish",
+      "min": 0.5,
+      "max": 10,
+      "step": 0.5,
+      "device": "punish",
+      "required": false
+    },
+    {
+      "key": "voiceEnabled",
+      "type": "boolean",
+      "default": true,
+      "label": "语音提示",
+      "description": "开启语音播报",
+      "group": "core"
+    }
+  ],
+  "i18n": {
+    "en": {
+      "title": "Pressure edging 3-stage",
+      "description": "Calm → mid → edge state machine. TD01 follows pressure and time windows, with over-threshold shock. Adds mid excitement pressure and a takeoff period before the end.",
+      "howTo": "1. Put on the CunZhi-01 all-in-one unit (or an air-pressure sensor and stimulator). Set a mid-arousal pressure and a higher critical pressure.\n2. Intensity rises gradually in the calm phase. At mid pressure, the game adjusts speed to stay near the edge. Crossing critical pressure stops vibration and triggers a shock; the next round begins after pressure falls.\n3. A final takeoff phase starts near the end of the timer. When time runs out, the motor stops and the lock opens automatically.",
+      "devices": {
+        "sensor": "Air-pressure sensor",
+        "motor": "TD01 stimulator",
+        "punish": "Shock punisher",
+        "lock": "Auto lock"
+      },
+      "params": {
+        "duration": "Duration",
+        "endCalmLock": "Takeoff before end",
+        "criticalPressure": "Critical pressure",
+        "midPressure": "Mid excitement pressure",
+        "maxMotorIntensity": "TD01 max intensity",
+        "lowPressureDelay": "Low-pressure delay",
+        "rampRate": "Intensity ramp cap",
+        "sensitivity": "Pressure sensitivity",
+        "randomPercent": "Intensity jitter",
+        "gradualIncrease": "Post-delay ramp",
+        "shockVoltage": "Shock intensity",
+        "shockDuration": "Shock duration",
+        "voiceEnabled": "Voice prompts"
+      },
+      "paramDescriptions": {
+        "duration": "Round duration.",
+        "endCalmLock": "Length of the high-intensity takeoff stage before the end.",
+        "criticalPressure": "Edge cap. Going over it punishes and drops intensity.",
+        "midPressure": "Pressure that enters the mid/excited stage. Must be below critical.",
+        "maxMotorIntensity": "Stimulation cap (1\u2013255). Male TD may disconnect over 50.",
+        "lowPressureDelay": "How long low pressure lasts before intensity ramps.",
+        "rampRate": "Max intensity increase per second.",
+        "sensitivity": "How strongly pressure changes affect intensity. Higher is more responsive.",
+        "randomPercent": "Random percent jitter on target intensity.",
+        "gradualIncrease": "Intensity rise per second after the low-pressure delay.",
+        "shockVoltage": "Shock voltage when over the critical pressure.",
+        "shockDuration": "Duration of one shock.",
+        "voiceEnabled": "Play voice lines."
+      },
+      "paramUnits": {
+        "duration": "min",
+        "shockDuration": "s",
+        "lowPressureDelay": "s",
+        "endCalmLock": "s",
+        "rampRate": "/s",
+        "gradualIncrease": "/s"
+      }
+    }
+  }
+}
+</script>
+<script src="/bridge-api/device-api-bridge.js"></script>
+<script src="/bridge-api/game-runtime-bridge.js"></script>
+<script src="/bridge-api/game-i18n.js"></script>
+<style>
+  :root{--bg:#f8fafc;--card:#fff;--text:#1e293b;--sub:#64748b;--border:#e2e8f0;--primary:#3b82f6;--danger:#ef4444;--warn:#f59e0b;--ok:#22c55e;}
+  body{margin:0;padding:16px;font-family:-apple-system,system-ui,sans-serif;background:var(--bg);color:var(--text);line-height:1.5;}
+  .container{max-width:600px;margin:0 auto;display:grid;gap:16px;}
+  header{display:flex;justify-content:space-between;align-items:center;}
+  h1{margin:0;font-size:1.25rem;font-weight:700;}
+  .badge{padding:4px 10px;border-radius:99px;font-size:0.85rem;background:#eff6ff;color:var(--primary);font-weight:500;}
+  .card{background:var(--card);border-radius:16px;padding:20px;box-shadow:0 1px 3px rgba(0,0,0,0.05);border:1px solid var(--border);}
+  .grid-2{display:grid;grid-template-columns:1fr 1fr;gap:20px;}
+  .metric{display:flex;flex-direction:column;}
+  .label{font-size:0.85rem;color:var(--sub);margin-bottom:4px;}
+  .value{font-size:2rem;font-weight:700;line-height:1.1;}
+  .progress{height:8px;background:#f1f5f9;border-radius:4px;overflow:hidden;margin-top:8px;}
+  .bar{height:100%;background:var(--primary);transition:width .3s;}
+  .bar.p{background:linear-gradient(90deg,#3b82f6,#06b6d4);}
+  .bar.i{background:linear-gradient(90deg,#8b5cf6,#ec4899);}
+  .actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:10px;margin-top:10px;}
+  button{border:1px solid var(--border);background:#fff;padding:12px;border-radius:10px;font-weight:600;color:var(--text);cursor:pointer;font-size:0.9rem;transition:all 0.2s;}
+  button:active{background:#f1f5f9;transform:scale(0.98);}
+  button.primary{background:var(--primary);color:#fff;border:none;}
+  button.danger{color:var(--danger);border-color:#fee2e2;}
+  canvas{width:100%;height:200px;background:#f8fafc;border-radius:8px;border:1px solid var(--border);margin:10px 0;}
+  .adjust{display:flex;justify-content:space-between;background:#f1f5f9;padding:8px;border-radius:8px;font-size:0.85rem;}
+  .adjust div{display:flex;align-items:center;gap:8px;}
+  .btn-sm{width:28px;height:28px;padding:0;display:flex;align-items:center;justify-content:center;border-radius:6px;background:#fff;}
+  ul#logs{list-style:none;margin:0;padding:0;height:120px;overflow-y:auto;font-size:0.8rem;color:var(--sub);border-top:1px solid var(--border);padding-top:8px;}
+  li{padding:2px 0;border-bottom:1px dashed #f1f5f9;}
+  .stat-row{display:flex;gap:15px;font-size:0.85rem;color:var(--sub);margin-bottom:8px;flex-wrap:wrap;}
+  .stat-row b{color:var(--text);}
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <div>
+      <h1 data-bind="title" data-en="Pressure edging">气压寸止</h1>
+      <div style="font-size:0.8rem;color:var(--sub)">Started: <span data-bind="startTime">-</span></div>
+    </div>
+    <div class="badge" data-bind="statusText">Ready</div>
+  </header>
+  <div class="card">
+    <div class="grid-2">
+      <div class="metric">
+        <span class="label"><span data-en="Current pressure (Avg:">当前压力 (Avg:</span> <span data-bind="averagePressure">0</span>)</span>
+        <span class="value" data-bind="currentPressure">0</span>
+        <div class="progress"><div id="pBar" class="bar p" style="width:0%"></div></div>
+      </div>
+      <div class="metric">
+        <span class="label"><span data-en="Current intensity (Tgt:">当前强度 (Tgt:</span> <span data-bind="targetIntensity">0</span>)</span>
+        <span class="value" data-bind="currentIntensity">0</span>
+        <div class="progress"><div id="iBar" class="bar i" style="width:0%"></div></div>
+      </div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="actions">
+      <button class="primary" data-action="pause"><span data-bind="btnText" data-en="Pause">暂停</span></button>
+      <button data-action="addIntensity" data-en="+10 intensity">+10 强度</button>
+      <button class="danger" data-action="shockOnce" data-en="⚡ Shock">⚡ 电击</button>
+    </div>
+  </div>
+  <div class="card">
+    <div class="stat-row">
+      <span><span data-en="Mid pressure:">中间压力:</span> <b data-bind="midPressure">0</b></span>
+      <span><span data-en="Critical:">临界压力:</span> <b data-bind="criticalPressure">0</b></span>
+    </div>
+    <canvas id="chart"></canvas>
+    <div class="adjust">
+      <div><span data-en="Mid">中间</span><button class="btn-sm" data-adjust="mid" data-val="-0.1">-</button><button class="btn-sm" data-adjust="mid" data-val="0.1">+</button></div>
+      <div><span data-en="Crit">临界</span><button class="btn-sm" data-adjust="crit" data-val="-0.1">-</button><button class="btn-sm" data-adjust="crit" data-val="0.1">+</button></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="stat-row">
+      <span><span data-en="Edging:">寸止:</span> <b data-bind="edgingCount">0</b></span>
+      <span><span data-en="Shocks:">电击:</span> <b data-bind="shockCount">0</b></span>
+      <span><span data-en="Time:">时长:</span> <b data-bind="totalStimulationTime">0</b>s</span>
+    </div>
+    <ul id="logs"></ul>
+  </div>
+</div>
+<script src="i18n.js"></script>
+<script src="game.js"></script>
+</body>
+</html>

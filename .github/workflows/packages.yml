@@ -1,0 +1,36 @@
+name: Game packages
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      game:
+        description: "Game ID (empty = all)"
+        required: false
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check scripts
+        run: find games -name '*.js' -print0 | xargs -0 -n1 node --check
+      - name: Build and check reproducibility
+        env:
+          GAME: ${{ inputs.game }}
+        run: |
+          python3 tools/pack.py -- "$GAME"
+          python3 tools/pack.py --out tmp/repeat -- "$GAME"
+          diff -qr dist tmp/repeat
+      - uses: actions/upload-artifact@v4
+        with:
+          name: game-packages
+          path: dist/
+          if-no-files-found: error

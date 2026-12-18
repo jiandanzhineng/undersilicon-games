@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title data-en="Pelvic training">提肛训练玩法</title>
+<script type="application/json" id="game-manifest">
+{
+  "id": "pelvic-training",
+  "title": "提肛训练玩法",
+  "description": "放松与提肛交替进行。在提肛阶段需在限定时间内让气压上升达到变化度，否则电击；成功则计数 +1。",
+  "howTo": "1. 搭配润滑液佩戴气压传感器（如寸止一体机肛塞组件），可选贴好电极贴与自动锁。\n2. 跟随屏幕「放松 ↔ 提肛」节奏交替训练：提肛阶段需在规定秒数内收紧括约肌让气压上升达到目标变化度。\n3. 达标计数 +1，未达标触发电击提醒；完成目标次数或训练时长结束即通关解锁。",
+  "version": "2.1.4",
+  "devices": [
+    {
+      "id": "sensor",
+      "label": "气压传感器",
+      "capabilities": [
+        "sphincterPressure",
+        "reporting"
+      ],
+      "required": true
+    },
+    {
+      "id": "punish",
+      "label": "电击惩罚设备",
+      "capabilities": [
+        "shock"
+      ],
+      "required": false
+    },
+    {
+      "id": "lock",
+      "label": "自动锁",
+      "capabilities": [
+        "lock"
+      ],
+      "required": false
+    }
+  ],
+  "params": [
+    {
+      "key": "duration",
+      "type": "number",
+      "default": 20,
+      "label": "游戏时长",
+      "unit": "分钟",
+      "description": "整局训练总时长",
+      "group": "core",
+      "min": 1,
+      "max": 120,
+      "step": 1
+    },
+    {
+      "key": "targetCount",
+      "type": "number",
+      "default": 50,
+      "label": "提肛次数目标",
+      "unit": "次",
+      "description": "成功提肛达到此次数可视为完成",
+      "group": "core",
+      "min": 1,
+      "max": 500,
+      "step": 1,
+      "recommended": "30–50"
+    },
+    {
+      "key": "pressureDelta",
+      "type": "number",
+      "default": 0.3,
+      "label": "气压变化度",
+      "unit": "kPa",
+      "description": "相对放松期最低气压需要升高多少才算成功，越大越难",
+      "group": "difficulty",
+      "min": 0.05,
+      "max": 5,
+      "step": 0.05,
+      "recommended": "0.2–0.5"
+    },
+    {
+      "key": "cycleTime",
+      "type": "number",
+      "default": 10,
+      "label": "单个循环时间",
+      "unit": "秒",
+      "description": "一次「放松+提肛」循环的总时长",
+      "group": "difficulty",
+      "min": 4,
+      "max": 60,
+      "step": 1
+    },
+    {
+      "key": "shockVoltage",
+      "type": "number",
+      "default": 20,
+      "label": "电击强度",
+      "unit": "V",
+      "description": "挑战失败时的电击电压",
+      "group": "punish",
+      "min": 1,
+      "max": 50,
+      "step": 1,
+      "device": "punish",
+      "recommended": "15–24"
+    },
+    {
+      "key": "shockDuration",
+      "type": "number",
+      "default": 3,
+      "label": "电击持续",
+      "unit": "秒",
+      "description": "单次电击持续时间",
+      "group": "punish",
+      "min": 0.5,
+      "max": 10,
+      "step": 0.5,
+      "device": "punish"
+    }
+  ],
+  "i18n": {
+    "en": {
+      "title": "Pelvic training",
+      "description": "Alternate rest and squeeze. During squeeze, pressure must rise by the delta in time, or you are shocked. Success counts +1.",
+      "howTo": "1. Use lubricant to put on the pressure sensor, such as the CunZhi-01 pressure-sensing plug. Electrode pads and an auto lock are optional.\n2. Follow the on-screen relax and squeeze prompts. During each squeeze phase, contract the sphincter to raise the pressure by the target amount within the allotted time.\n3. Each success adds one rep; a miss triggers a shock reminder. The lock opens when you reach the target count or the training time ends.",
+      "devices": {
+        "sensor": "Air-pressure sensor",
+        "punish": "Shock punisher",
+        "lock": "Auto lock"
+      },
+      "params": {
+        "duration": "Duration",
+        "targetCount": "Squeeze target",
+        "pressureDelta": "Pressure delta",
+        "cycleTime": "Cycle time",
+        "shockVoltage": "Shock intensity",
+        "shockDuration": "Shock duration"
+      },
+      "paramDescriptions": {
+        "duration": "Total training duration.",
+        "targetCount": "Successful squeezes needed to finish.",
+        "pressureDelta": "How much pressure must rise vs rest min to count as success.",
+        "cycleTime": "Total time of one rest + squeeze cycle.",
+        "shockVoltage": "Shock voltage on a failed squeeze.",
+        "shockDuration": "Duration of one shock."
+      },
+      "paramUnits": {
+        "duration": "min",
+        "shockDuration": "s",
+        "cycleTime": "s",
+        "targetCount": "reps"
+      }
+    }
+  }
+}
+</script>
+<script src="/bridge-api/device-api-bridge.js"></script>
+<script src="/bridge-api/game-i18n.js"></script>
+<style>
+  :root { --bg:#f6f7fb; --card:#ffffff; --text:#0f172a; --muted:#64748b; --border:#e5e7eb; --primary:#3b82f6; --accent:#22d3ee; --ok:#16a34a; --warn:#d97706; --danger:#dc2626; --deep:#0ea5e9; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:16px; font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica Neue, Arial, Noto Sans, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif; color:var(--text); background:var(--bg); }
+  header { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  .title { font-size:20px; margin:0; color:#0f172a; }
+  .pill { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px; background:#f8fafc; color:var(--muted); border:1px solid var(--border); font-size:12px; }
+  main { margin-top:12px; display:grid; grid-template-columns:1fr; gap:12px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:14px; box-shadow:0 6px 18px rgba(0,0,0,0.06); }
+  .section-title { margin:0 0 8px; font-size:16px; color:#0f172a; }
+  .stats { display:grid; grid-template-columns:1fr; gap:12px; }
+  @media (min-width: 760px) { .stats { grid-template-columns:1fr 1fr; } }
+  .stat { background:#f9fafb; border:1px solid var(--border); border-radius:12px; padding:12px; }
+  .label { color:var(--muted); font-size:12px; }
+  .value { font-weight:700; font-size:22px; color:#0f172a; display:flex; align-items:center; gap:8px; }
+  .achieved { display:inline-block; padding:2px 10px; border-radius:999px; background: linear-gradient(180deg, #22c55e, #16a34a); color:#fff; font-size:22px; font-weight:800; box-shadow:0 4px 12px rgba(22,163,74,0.25); }
+  .failed { display:inline-block; padding:2px 10px; border-radius:999px; background: linear-gradient(180deg, #f87171, #dc2626); color:#fff; font-size:22px; font-weight:800; box-shadow:0 4px 12px rgba(220,38,38,0.25); }
+  .hero { display:flex; flex-direction:column; gap:6px; padding:16px; border-radius:14px; background:linear-gradient(180deg, #e0f2fe, #bfdbfe); border:1px solid #93c5fd; }
+  .hero .stage { font-size:28px; font-weight:800; color:#0c4a6e; }
+  .hero .remain { font-size:22px; font-weight:700; color:#0c4a6e; }
+  .progress { height:14px; background:#eef2ff; border:1px solid #c7d2fe; border-radius:10px; overflow:hidden; margin-top:6px; }
+  .bar { height:100%; width:0%; background: linear-gradient(90deg, var(--primary), var(--deep)); transition: width .25s ease; }
+  .actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
+  button { padding:10px 14px; border-radius:12px; border:1px solid var(--border); background:#f8fafc; color:#0f172a; cursor:pointer; }
+  button.primary { background: linear-gradient(180deg, #60a5fa, #3b82f6); border-color:#3b82f6; color:#fff; }
+  button.danger { background: linear-gradient(180deg, #f87171, #dc2626); border-color:#dc2626; color:#fff; }
+  .muted { color:var(--muted); }
+  #logs { list-style:none; margin:0; padding:0; max-height:180px; overflow:auto; font-family: ui-monospace, Menlo, Monaco, Consolas, monospace; }
+  #logs li { padding:6px 8px; border-bottom:1px solid var(--border); color:#334155; }
+  #logs li.warn { color:var(--warn); }
+  #logs li.error { color:#ef4444; }
+</style>
+</head>
+<body>
+  <header>
+    <h2 class="title" data-en="Pelvic training">提肛训练玩法</h2>
+    <span class="pill"><span class="muted" data-en="Start">开始</span> <span data-bind="startTime">-</span></span>
+    <span class="pill"><span class="muted" data-en="Status">状态</span> <span data-bind="running">false</span></span>
+  </header>
+  <main>
+    <section class="card hero">
+      <div class="stage" id="stageText">当前阶段：-</div>
+      <div class="remain"><span data-en="Stage remaining:">本阶段剩余：</span><span id="remainText">0</span> <span data-en="s">秒</span></div>
+    </section>
+    <section class="card">
+      <h3 class="section-title" data-en="Overall progress">总体进度</h3>
+      <div class="label"><span data-en="Progress by count">按次数计算的当前进度百分比</span></div>
+      <div class="progress"><div id="countBar" class="bar"></div></div>
+      <div class="label" style="margin-top:8px;"><span data-en="Progress by time">按时间计算的当前进度百分比</span></div>
+      <div class="progress"><div id="timeBar" class="bar"></div></div>
+      <div class="stats" style="margin-top:8px;">
+        <div class="stat">
+          <div class="label"><span data-en="Current pressure (kPa)">当前压力(kPa)</span></div>
+          <div class="value"><strong data-bind="currentPressure">0</strong></div>
+          <div class="label"><span data-en="Rest min:">放松期最低：</span><strong data-bind="relaxMinPressure">0</strong></div>
+        </div>
+        <div class="stat">
+          <div class="label"><span data-en="Squeeze target (kPa)">提肛目标(kPa)</span></div>
+          <div class="value"><strong data-bind="clenchTargetPressure">0</strong><span class="achieved" data-show="clenchSuccess" data-en="Reached">已达成</span><span class="failed" data-show="clenchFailed" data-en="Failed · shocking">挑战失败 · 开始电击</span></div>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="primary" data-action="pause"><span data-bind="btnText" data-en="Pause">暂停</span></button>
+        <button class="danger" data-action="shockOnce" data-en="Manual shock">手动电击</button>
+      </div>
+    </section>
+    <section class="card">
+      <h3 class="section-title" data-en="Stats">统计</h3>
+      <div class="label"><span data-en="Successes:">成功次数：</span><strong data-bind="successCount">0</strong></div>
+      <div class="label"><span data-en="Shocks:">电击次数：</span><strong data-bind="shockCount">0</strong></div>
+      <div class="label"><span data-en="Status:">状态文本：</span><span data-bind="statusText">-</span></div>
+    </section>
+    <section class="card">
+      <h3 class="section-title" data-en="Logs (last 10)">日志（最近 10 条）</h3>
+      <ul id="logs"></ul>
+    </section>
+  </main>
+  <script src="i18n.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
