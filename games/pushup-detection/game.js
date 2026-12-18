@@ -162,6 +162,8 @@
 
   function loop() {
     if (!rt.running) return;
+    if (Date.now() - (rt.sampleAt ?? rt.waitSince) >= 3000) return end();
+    if (rt.sampleAt == null) return;
     const elapsedMs = Date.now() - rt.startTime;
     const totalMs = cfg.duration * 60 * 1000;
     const remainMs = Math.max(0, totalMs - elapsedMs);
@@ -190,6 +192,8 @@
   }
   function start() {
     rt.startTime = Date.now();
+    rt.waitSince = rt.startTime;
+    rt.sampleAt = null;
     rt.running = true; rt.paused = false;
     rt.completedCount = 0; rt.consecutiveCount = 0; rt.phase = 'up';
     rt.lastActionTs = Date.now(); rt.lastIdleWarnTs = 0;
@@ -208,6 +212,7 @@
     DeviceAPI.device(QTZ).onMessage((payload) => {
       if (!rt.running || rt.paused) return;
       const now = Date.now();
+      if (rt.sampleAt == null || now - rt.sampleAt >= 3000) return;
       if (payload && payload.method === 'low') {
         if (rt.phase === 'up') { rt.phase = 'down'; rt.lastActionTs = now; addLog('info', '下降阶段'); }
       } else if (payload && payload.method === 'high') {
@@ -216,16 +221,15 @@
     });
     const qtzDevice = DeviceAPI.device(QTZ);
     const applyDistance = (val) => {
+      if (!rt.running) return;
+      if (rt.paused) return;
+      if (!Number.isFinite(val) || val <= 0 || Date.now() - (rt.sampleAt ?? rt.waitSince) >= 3000) return end();
+      rt.sampleAt = Date.now();
       rt.currentDistance = Number(val) ? (Number(val) / 10).toFixed(1) : 0;
       view.currentDistance = rt.currentDistance;
     };
     qtzDevice.onValue('distance', applyDistance);
-    qtzDevice.readValue('distance').then((values) => {
-      if (!rt.running) return;
-      const current = Array.isArray(values) ? values.find((value) => value !== null && value !== undefined) : values;
-      if (current !== null && current !== undefined) applyDistance(current);
-    }).catch((error) => addLog('warn', `读取当前距离失败: ${error && error.message || error}`));
-    setLock(false);
+    setLock(true);
     render();
   }
   function end() {
@@ -248,7 +252,17 @@
       const name = el.getAttribute('data-action');
       el.addEventListener('click', () => {
         if (name === 'pause') {
+          if (!rt.running) return;
           rt.paused = !rt.paused;
+          if (rt.paused) {
+            stopShockSeq();
+            stopVibrator();
+            stopPJ01();
+            setLock(true);
+          } else {
+            rt.sampleAt = null;
+            rt.waitSince = rt.lastActionTs = Date.now();
+          }
           view.statusText = rt.paused ? t('已暂停') : t('运行中');
           view.btnText = rt.paused ? t('继续') : t('暂停');
           addLog('info', rt.paused ? '已暂停' : '已继续');
@@ -258,11 +272,14 @@
     });
   }
   let loopTimer = null;
+  let closed = false;
+  window.addEventListener('pagehide', () => { closed = true; end(); });
   async function boot() {
     bindActions();
     if (typeof GameI18n !== 'undefined' && GameI18n.apply) GameI18n.apply();
     render();
-    try { await DeviceAPI.ready; } catch (_) {}
+    try { await DeviceAPI.ready; } catch (_) { return; }
+    if (closed) return;
     const p = DeviceAPI.params || {};
     Object.keys(cfg).forEach((k) => { if (p[k] !== undefined && p[k] !== null) cfg[k] = p[k]; });
     addLog('info', '设备通道就绪，开始游戏');

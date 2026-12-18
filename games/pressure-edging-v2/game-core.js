@@ -84,6 +84,8 @@ class PressureEdgingV2Core {
     this.reset();
     this.rt.running = true;
     this.rt.startedAtMs = nowMs;
+    this.rt.waitSince = nowMs;
+    this.rt.sampleAt = null;
     this.rt.endTime = nowMs + this.cfg.duration * 60000;
     this.rt.midIntensity = 0.5 * this.cfg.maxMotorIntensity;
     this.rt.lastUpdateTs = nowMs;
@@ -91,7 +93,7 @@ class PressureEdgingV2Core {
     this.effects.push(
       { type: 'device.set-report-delay', role: 'sensor', ms: 100 },
       { type: 'device.set-strength', role: 'motor', value: 0 },
-      { type: 'device.lock', role: 'lock', open: false },
+      { type: 'device.lock', role: 'lock', open: true },
       { type: 'device.shock-stop', role: 'punish' },
     );
     this.log('info', '气压寸止3阶段已启动', nowMs);
@@ -103,8 +105,10 @@ class PressureEdgingV2Core {
     if (!this.rt.running || this.rt.paused) return this.result(nowMs);
     this.rt.paused = true;
     this.rt.pauseStartedAt = nowMs;
-    // 原版只停止设备输出，保留内部强度作为恢复爬升的起点；电击计时不被打断。
-    this.effects.push({ type: 'device.stop-strength', role: 'motor' });
+    this.rt.currentIntensity = this.rt.targetIntensity = 0;
+    this.rt.isShocking = false;
+    this.effects.push({ type: 'device.stop-strength', role: 'motor' },
+      { type: 'device.shock-stop', role: 'punish' }, { type: 'device.lock', role: 'lock', open: true });
     this.log('info', '已暂停', nowMs);
     return this.result(nowMs);
   }
@@ -115,6 +119,8 @@ class PressureEdgingV2Core {
     // 原版暂停期间游戏时钟照走：不顺延结束时间，也不平移状态机计时
     this.rt.paused = false;
     this.rt.pauseStartedAt = 0;
+    this.rt.sampleAt = null;
+    this.rt.waitSince = this.rt.lastIntensityUpdateTs = nowMs;
     this.log('info', '已继续', nowMs);
     return this.result(nowMs);
   }
@@ -151,8 +157,7 @@ class PressureEdgingV2Core {
     if (name === 'stop') return this.stop(nowMs, 'action');
     this.begin();
     if (!this.rt.running) return this.result(nowMs);
-    // 原版页面的按钮在暂停中同样可用（电击、阈值微调、+10）
-    if (this.rt.paused && name === 'forceEdge') return this.result(nowMs);
+    if (this.rt.paused || this.rt.sampleAt == null || nowMs - this.rt.sampleAt >= 3000) return this.result(nowMs);
     if (name === 'addIntensity') {
       // 原版：只把本帧目标强度抬 10，下一帧状态机照常重算
       const delta = Number.isFinite(Number(payload.delta)) ? Number(payload.delta) : 10;
@@ -183,15 +188,21 @@ class PressureEdgingV2Core {
   step({ nowMs, events } = {}) {
     this.begin();
     if (!this.rt.running) return this.result(nowMs);
+    if (!this.rt.paused && nowMs - (this.rt.sampleAt ?? this.rt.waitSince) >= 3000) return this.stop(nowMs, 'sensor-timeout');
     for (const event of Array.isArray(events) ? events : []) {
-      if (event?.type !== 'sensor' || event.name !== 'sphincterPressure') continue;
-      this.rt.currentPressure = Number(event.value) || 0;
+      if (event?.type === 'device-event' && ['disconnected', 'disconnect', 'offline'].includes(event.name)) {
+        return this.stop(nowMs, 'disconnected');
+      }
+      if (this.rt.paused || event?.seed || event?.type !== 'sensor' || event.name !== 'sphincterPressure') continue;
+      if (typeof event.value !== 'number' || !Number.isFinite(event.value)) return this.stop(nowMs, 'invalid-sensor');
+      this.rt.sampleAt = nowMs;
+      this.rt.currentPressure = event.value;
       this.rt.pressureHistory.push(this.rt.currentPressure);
       if (this.rt.pressureHistory.length > 60) this.rt.pressureHistory.shift();
       this.rt.averagePressure = this.rt.pressureHistory.reduce((sum, value) => sum + value, 0) / this.rt.pressureHistory.length;
     }
-    if (this.rt.paused) return this.result(nowMs);
     if (nowMs >= this.rt.endTime) return this.stop(nowMs, 'duration');
+    if (this.rt.paused || this.rt.sampleAt == null) return this.result(nowMs);
     this.calculateState(nowMs);
     this.updateIntensity(nowMs);
     if (this.rt.isShocking && nowMs >= this.rt.shockUntilMs) {

@@ -111,7 +111,7 @@
   function resetTd01() { stopTd01(); rt.lastNoShockTs = Date.now(); }
   // 统一的“是否没踮脚”判定：按钮线或踮脚压力能力值持续超阈值
   function applyTiptoeState() {
-    if (rt.paused) return; // 暂停期间不因传感器触发电击；恢复时会重新评估
+    if (rt.paused || !rt.isActive || rt.waitingForManualStart) return;
     const buttonLost = rt.button0Pressed || rt.button1Pressed;
     const pressureLost = rt.hasPressure && rt.pressureViolated;
     const lost = buttonLost || pressureLost;
@@ -142,10 +142,9 @@
     applyTiptoeState();
   }
   function forceStart() {
-    if (rt.isActive) return;
+    if (rt.paused || rt.isActive || !rt.waitingForManualStart) return;
     rt.waitingForManualStart = false; rt.isActive = true;
     rt.startTime = Date.now(); rt.lastNoShockTs = Date.now();
-    setLock(false);
     view.statusText = t('运行中'); view.running = true;
     render();
   }
@@ -160,7 +159,7 @@
     const total = Math.max(1, Math.floor(cfg.duration)) * 60 * 1000;
     view.remainingSec = Math.max(0, Math.ceil((total - elapsed) / 1000));
     if (elapsed >= total) { end(); return; }
-    if (rt.hasTd01 && !rt.isShocking) {
+    if (!rt.waitingForFreshInput && rt.hasTd01 && !rt.isShocking) {
       const sinceNoShock = Date.now() - rt.lastNoShockTs;
       const needDelay = (cfg.td01DelaySeconds || 5) * 1000;
       if (!rt.td01Active && sinceNoShock >= needDelay) startTd01();
@@ -177,6 +176,8 @@
     render();
   }
   function start() {
+    if (closed) return;
+    rt.waitingForFreshInput = true;
     rt.startTime = Date.now();
     rt.isActive = !cfg.manualStart;
     rt.waitingForManualStart = !!cfg.manualStart;
@@ -186,20 +187,27 @@
     view.statusText = rt.waitingForManualStart ? t('等待手动开启') : t('运行中');
     addLog('info', '女仆惩罚启动');
     // 监听 QTZ 按钮（button0/button1 属性）
-    DeviceAPI.device(QTZ).onProperty('button0', (nv) => { rt.button0Pressed = (Number(nv) === 1); onButtonsChanged(); });
-    DeviceAPI.device(QTZ).onProperty('button1', (nv) => { rt.button1Pressed = (Number(nv) === 1); onButtonsChanged(); });
+    for (const key of ['button0', 'button1']) {
+      DeviceAPI.device(QTZ).onProperty(key, (nv) => {
+        if (!rt.isActive || rt.paused) return;
+        if (![0, 1, '0', '1', false, true].includes(nv)) return end();
+        rt.waitingForFreshInput = false;
+        rt[key + 'Pressed'] = Number(nv) === 1;
+        onButtonsChanged();
+      });
+    }
     // 监听踮脚压力（pressure1）——压力大于阈值视为踩住（违规）
     rt.hasPressure = DeviceAPI.device(TIPTOE).isMapped();
     view.hasPressure = rt.hasPressure;
     if (rt.hasPressure) {
       const tiptoeDevice = DeviceAPI.device(TIPTOE);
       try { tiptoeDevice.invoke('reporting', 'setReportDelay', { ms: 100 }); } catch (_) {}
-      tiptoeDevice.onValue('tiptoePressure', (nv) => { evalPressure(Number(nv) || 0); });
-      tiptoeDevice.readValue('tiptoePressure').then((values) => {
-        if (!rt.isActive && !rt.waitingForManualStart) return;
-        const current = Array.isArray(values) ? values.find((value) => value !== null && value !== undefined) : values;
-        if (current !== null && current !== undefined) evalPressure(Number(current) || 0);
-      }).catch((error) => addLog('warn', `读取当前踮脚压力失败: ${error && error.message || error}`));
+      tiptoeDevice.onValue('tiptoePressure', (nv) => {
+        if (!rt.isActive || rt.paused) return;
+        if (!Number.isFinite(nv)) return end();
+        rt.waitingForFreshInput = false;
+        evalPressure(nv);
+      });
       addLog('info', `踮脚压力监测已启用（阈值 ${cfg.tiptoePressureThreshold}，防抖 ${cfg.tiptoeDebounceMs}ms）`);
     }
     // 手动开启：监听锁按键
@@ -207,13 +215,12 @@
       DeviceAPI.device(LOCK).onMessage((payload) => {
         if (payload && payload.method === 'action' && payload.action === 'key_clicked') forceStart();
       });
-      setLock(true);
-    } else {
-      setLock(false);
     }
+    setLock(true);
     render();
   }
   function end() {
+    rt.waitingForManualStart = false;
     stopShockSeq(); stopTd01(); setLock(true);
     if (rt.hasPressure) { try { DeviceAPI.device(TIPTOE).invoke('reporting', 'setReportDelay', { ms: 5000 }); } catch (_) {} }
     rt.pressureViolated = false; rt.pressureViolatedSince = 0;
@@ -233,10 +240,13 @@
           rt.paused = !rt.paused;
           view.statusText = rt.paused ? t('已暂停') : t('运行中');
           view.btnText = rt.paused ? t('继续') : t('暂停');
-          if (rt.paused) { stopShockSeq(); stopTd01(); }
+          if (rt.paused) { stopShockSeq(); stopTd01(); setLock(true); }
           addLog('info', rt.paused ? '已暂停' : '已继续');
           render();
-          if (!rt.paused) applyTiptoeState(); // 恢复后按当前传感器状态重新评估
+          if (!rt.paused) Object.assign(rt, {
+            button0Pressed: false, button1Pressed: false, pressureViolated: false,
+            pressureViolatedSince: 0, lastNoShockTs: Date.now(), waitingForFreshInput: true,
+          });
         } else if (name === 'forceStart') {
           forceStart();
         } else if (name === 'unlock') {
@@ -251,6 +261,12 @@
   // ---- 托管渲染模式（?runtime=host|remote）：逻辑在宿主 Core 执行，本页面只渲染快照、发送命令 ----
   // 设备事件由宿主侧（本机后端 / 被控端后端）直接喂给 core，页面不再监听设备。
   const hostBridge = (typeof window !== 'undefined' && window.GameRuntimeBridge) ? window.GameRuntimeBridge : null;
+  let closed = false;
+  if (!hostBridge) window.addEventListener('pagehide', () => {
+    closed = true;
+    clearInterval(loopTimer);
+    if (rt.isActive || rt.waitingForManualStart) end();
+  });
   const hostUi = { authorized: hostBridge ? hostBridge.mode === 'host' : true, startedAtMs: -1, lastLogKey: '' };
 
   function hostSyncParams(params) {
@@ -337,7 +353,8 @@
     bindActions();
     if (typeof GameI18n !== 'undefined' && GameI18n.apply) GameI18n.apply();
     render();
-    try { await DeviceAPI.ready; } catch (_) {}
+    try { await DeviceAPI.ready; } catch (_) { return; }
+    if (closed) return;
     const p = DeviceAPI.params || {};
     Object.keys(cfg).forEach((k) => { if (p[k] !== undefined && p[k] !== null) cfg[k] = p[k]; });
     addLog('info', '设备通道就绪，开始游戏');

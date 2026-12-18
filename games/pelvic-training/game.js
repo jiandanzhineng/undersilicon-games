@@ -57,6 +57,7 @@
   function setLockOpen(open) { if (DeviceAPI.device(LOCK).isMapped()) DeviceAPI.device(LOCK).invoke('lock', 'setOpen', { open: !!open }); }
 
   function triggerShock(force) {
+    if (!rt.running || rt.paused || rt.sampleAt == null || Date.now() - rt.sampleAt >= 3000) return;
     if (!force && rt.isShocking) return;
     try {
       rt.isShocking = true;
@@ -70,10 +71,11 @@
   }
   function loop() {
     if (!rt.running) return;
-    if (rt.paused) return;
     const now = Date.now();
+    if (now - (rt.sampleAt ?? rt.waitSince) >= 3000) return end();
     rt.lastUpdateTs = now;
     if (now >= rt.endTime) { end(); return; }
+    if (rt.paused || rt.sampleAt == null) return;
     const p = rt.currentPressure;
     const elapsed = (now - rt.phaseStartTs) / 1000;
     if (rt.phase === 'relax') {
@@ -122,6 +124,8 @@
   }
   function start() {
     const now = Date.now();
+    rt.waitSince = now;
+    rt.sampleAt = null;
     rt.running = true; rt.paused = false;
     rt.startTime = now; rt.endTime = now + cfg.duration * 60 * 1000;
     rt.lastUpdateTs = now; rt.phase = 'relax'; rt.phaseStartTs = now;
@@ -129,12 +133,16 @@
     view.running = true; view.startTime = now; view.statusText = t('放松阶段…');
     try {
       if (DeviceAPI.device(SENSOR).isMapped()) DeviceAPI.device(SENSOR).invoke('reporting', 'setReportDelay', { ms: 100 });
-      setLockOpen(false);
+      setLockOpen(true);
       stopShockDev();
     } catch (_) {}
     const sensorDevice = DeviceAPI.device(SENSOR);
     const applyPressure = (nv) => {
-      const p = Number(nv) || 0;
+      if (!rt.running) return;
+      if (rt.paused) return;
+      if (!Number.isFinite(nv) || Date.now() - (rt.sampleAt ?? rt.waitSince) >= 3000) return end();
+      rt.sampleAt = Date.now();
+      const p = Number(nv);
       rt.currentPressure = p;
       if (rt.phase === 'relax') {
         if (rt.relaxMinPressure === 0) rt.relaxMinPressure = p;
@@ -143,15 +151,12 @@
       view.currentPressure = p;
     };
     sensorDevice.onValue('sphincterPressure', applyPressure);
-    sensorDevice.readValue('sphincterPressure').then((values) => {
-      if (!rt.running) return;
-      const current = Array.isArray(values) ? values.find((value) => value !== null && value !== undefined) : values;
-      if (current !== null && current !== undefined) applyPressure(current);
-    }).catch((error) => addLog('warn', `读取当前气压失败: ${error && error.message || error}`));
     addLog('info', '提肛训练已启动');
     render();
   }
   function end() {
+    if (!rt.running) return;
+    rt.running = false;
     try { stopShockDev(); } catch (_) {}
     try { setLockOpen(true); } catch (_) {}
     try { if (DeviceAPI.device(SENSOR).isMapped()) DeviceAPI.device(SENSOR).invoke('reporting', 'setReportDelay', { ms: 5000 }); } catch (_) {}
@@ -169,7 +174,18 @@
       const name = el.getAttribute('data-action');
       el.addEventListener('click', () => {
         if (name === 'pause') {
+          if (!rt.running) return;
           rt.paused = !rt.paused;
+          if (rt.paused) {
+            clearTimeout(rt.shockTimer);
+            rt.isShocking = false;
+            stopShockDev();
+            setLockOpen(true);
+          } else {
+            rt.sampleAt = null;
+            rt.waitSince = rt.phaseStartTs = Date.now();
+            rt.phase = 'relax';
+          }
           view.statusText = rt.paused ? t('已暂停') : (rt.phase === 'relax' ? t('放松阶段…') : t('提肛阶段…'));
           view.btnText = rt.paused ? t('继续') : t('暂停');
           addLog('info', rt.paused ? '已暂停' : '已继续');
@@ -181,11 +197,14 @@
     });
   }
   let loopTimer = null;
+  let closed = false;
+  window.addEventListener('pagehide', () => { closed = true; end(); });
   async function boot() {
     bindActions();
     if (typeof GameI18n !== 'undefined' && GameI18n.apply) GameI18n.apply();
     render();
-    try { await DeviceAPI.ready; } catch (_) {}
+    try { await DeviceAPI.ready; } catch (_) { return; }
+    if (closed) return;
     const p = DeviceAPI.params || {};
     Object.keys(cfg).forEach((k) => { if (p[k] !== undefined && p[k] !== null) cfg[k] = p[k]; });
     addLog('info', '设备通道就绪，开始游戏');

@@ -13,7 +13,7 @@
 // accel int16×0.00478515625 m/s²，gyro int16×0.0625 °/s，小端十六进制。
 
 const GAME_ID = 'rc-car';
-const VERSION = '1.0.4';
+const VERSION = '1.0.5';
 const TITLE = '遥控车';
 
 const LOG_LIMIT = 20;
@@ -268,6 +268,7 @@ class RcCarCore {
     if (!this.rt.running) return this._fail('NOT_RUNNING', '游戏未运行');
     if (this.rt.paused) return this._ok(nowMs);
     this.rt.paused = true;
+    this._effects.push({ type: 'device.shock-stop', role: 'punish' });
     this._log('info', '已暂停', nowMs);
     return this._ok(nowMs);
   }
@@ -340,11 +341,10 @@ class RcCarCore {
     if (!Number.isFinite(nowMs)) return this._fail('INVALID_TIME', 'nowMs 必须是有限数字');
     if (!this.rt.running) return this._fail('NOT_RUNNING', '游戏未运行');
     const data = isPlainObject(payload) ? payload : {};
+    if (this.rt.paused && name !== 'release') return this._fail('PAUSED', '游戏已暂停');
     if (name === 'press') {
       const cmd = String(data.cmd || '');
       if (!CMD_SET.has(cmd)) return this._fail('INVALID_ACTION', '未知指令');
-      // 暂停中不接受方向键（手动电击仍然可用，与既有先例一致）
-      if (this.rt.paused) return this._fail('PAUSED', '游戏已暂停');
       // 校准期间按方向键忽略：不建指令、不发口令（否则校准永远不会完成）
       if (this.rt.phase === PHASE.CALIBRATING) {
         this._log('info', '校准中，忽略方向指令', nowMs);
@@ -374,6 +374,9 @@ class RcCarCore {
     if (!this.rt.running) {
       if (hasEvents) this._log('debug', '游戏未运行，忽略设备事件', nowMs);
       return this._ok(nowMs);
+    }
+    if (rows.some(e => e?.type === 'device-event' && ['disconnected','disconnect','offline'].includes(e.name))) {
+      return this.stop(nowMs, 'disconnected');
     }
     if (hasEvents) this._applyEvents(nowMs, rows);
     this.rt.lastUpdateTs = nowMs;

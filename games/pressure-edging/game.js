@@ -282,6 +282,7 @@
 
   // 占位：在后续 edit 中填充
   function triggerShock(force) {
+    if (!rt.running || rt.paused || rt.sampleAt == null || Date.now() - rt.sampleAt >= 3000) return;
     if (!force && rt.isShocking) return;
     try {
       rt.isShocking = true;
@@ -301,12 +302,11 @@
 
   function loop() {
     if (!rt.running) return;
-    if (rt.paused) { render(); return; }
     const now = Date.now();
+    if (now >= rt.endTime || now - (rt.sampleAt ?? rt.waitSince) >= 3000) return end();
+    if (rt.paused || rt.sampleAt == null) { render(); return; }
     const dtSec = Math.max(0, (now - rt.lastUpdateTs) / 1000);
     rt.lastUpdateTs = now;
-
-    if (now >= rt.endTime) { end(); return; }
 
     const pressure = rt.currentPressure;
     // 进入 mid 区间（临界值 * 0.85 ~ 临界值）时播 mid 语音，每次跨入都播
@@ -391,6 +391,8 @@
     rt.running = true;
     rt.paused = false;
     rt.startTime = now;
+    rt.waitSince = now;
+    rt.sampleAt = null;
     rt.endTime = now + cfg.duration * 60 * 1000;
     rt.lastUpdateTs = now;
     rt.edgingCount = 0;
@@ -405,14 +407,18 @@
     try {
       if (DeviceAPI.device(SENSOR).isMapped()) DeviceAPI.device(SENSOR).invoke('reporting', 'setReportDelay', { ms: 100 });
       setStrength(0);
-      setLockOpen(false);
+      setLockOpen(true);
       stopShock();
     } catch (e) { addLog('warn', '初始化设备失败: ' + (e && e.message || e)); }
 
     // 监听压力
     const sensorDevice = DeviceAPI.device(SENSOR);
     const applyPressure = (newVal) => {
-      const p = Number(newVal) || 0;
+      if (!rt.running) return;
+      if (rt.paused) return;
+      if (!Number.isFinite(newVal) || Date.now() - (rt.sampleAt ?? rt.waitSince) >= 3000) return end();
+      rt.sampleAt = Date.now();
+      const p = Number(newVal);
       rt.currentPressure = p;
       rt.maxPressure = Math.max(rt.maxPressure, p);
       rt.minPressure = Math.min(rt.minPressure, p);
@@ -424,17 +430,14 @@
       view.averagePressure = rt.averagePressure;
     };
     sensorDevice.onValue('sphincterPressure', applyPressure);
-    sensorDevice.readValue('sphincterPressure').then((values) => {
-      if (!rt.running) return;
-      const current = Array.isArray(values) ? values.find((value) => value !== null && value !== undefined) : values;
-      if (current !== null && current !== undefined) applyPressure(current);
-    }).catch((error) => addLog('warn', `读取当前气压失败: ${error && error.message || error}`));
     addLog('info', '气压寸止玩法已启动');
     playVoice('edging_start', 'intro', function () { return rt.running; });
     render();
   }
 
   function end() {
+    if (!rt.running) return;
+    rt.running = false;
     try { setStrength(0); } catch (_) {}
     try { stopShock(); } catch (_) {}
     try { setLockOpen(true); } catch (_) {}
@@ -463,7 +466,17 @@
           view.paused = rt.paused;
           view.statusText = rt.paused ? t('已暂停') : t('运行中');
           view.btnText = rt.paused ? t('继续') : t('暂停');
-          if (rt.paused) setStrength(0);
+          if (rt.paused) {
+            clearTimeout(rt.shockTimer);
+            rt.isShocking = false;
+            rt.currentIntensity = rt.targetIntensity = 0;
+            stopShock();
+            setStrength(0);
+            setLockOpen(true);
+          } else {
+            rt.sampleAt = null;
+            rt.waitSince = rt.lastUpdateTs = Date.now();
+          }
           addLog('info', rt.paused ? '已暂停' : '已继续');
           render();
         } else if (name === 'addIntensity') {
@@ -480,13 +493,16 @@
 
   // ---- 启动 ----
   let loopTimer = null;
+  let closed = false;
+  window.addEventListener('pagehide', () => { closed = true; end(); });
   async function boot() {
     bindActions();
     if (typeof GameI18n !== 'undefined' && GameI18n.apply) GameI18n.apply();
     render();
     try {
       await DeviceAPI.ready;
-    } catch (_) {}
+    } catch (_) { return; }
+    if (closed) return;
     // 合并启动参数
     const p = DeviceAPI.params || {};
     Object.keys(cfg).forEach((k) => { if (p[k] !== undefined && p[k] !== null) cfg[k] = p[k]; });

@@ -374,6 +374,7 @@
   }
 
   function triggerShock(force) {
+    if (!rt.running || rt.paused || rt.sampleAt == null || Date.now() - rt.sampleAt >= 3000) return;
     if (!force && rt.isShocking) return;
     try {
       rt.isShocking = true; rt.shockCount += 1; view.shockCount = rt.shockCount;
@@ -484,9 +485,9 @@
   }
   function loop() {
     if (!rt.running) return;
-    if (rt.paused) return;
     const now = Date.now();
-    if (now >= rt.endTime) { end(); return; }
+    if (now >= rt.endTime || now - (rt.sampleAt ?? rt.waitSince) >= 3000) return end();
+    if (rt.paused || rt.sampleAt == null) return;
     calculateStateLogic();
     updateIntensity();
     view.currentPressure = rt.currentPressure;
@@ -499,6 +500,7 @@
     const now = Date.now();
     voicePlayer.stop();
     rt.running = true; rt.paused = false; rt.startTime = now;
+    rt.waitSince = now; rt.sampleAt = null;
     rt.endTime = now + cfg.duration * 60 * 1000;
     rt.state = S.INITIAL_CALM; rt.stateTimer = 0; rt.recordedMidIntensity = 0; rt.endCalmLocked = false;
     rt.unRandomIntensity = 0; rt.targetIntensity = 0; rt.currentIntensity = 0;
@@ -508,11 +510,16 @@
     view.midPressure = cfg.midPressure; view.criticalPressure = cfg.criticalPressure;
     try {
       if (DeviceAPI.device(SENSOR).isMapped()) DeviceAPI.device(SENSOR).invoke('reporting', 'setReportDelay', { ms: 100 });
-      setStrength(0); setLockOpen(false); stopShockDev();
+      setStrength(0); setLockOpen(true); stopShockDev();
     } catch (_) {}
     const sensorDevice = DeviceAPI.device(SENSOR);
     const applyPressure = (nv) => {
-      const p = Number(nv) || 0;
+      if (!rt.running) return;
+      if (rt.paused) return;
+      if (!Number.isFinite(nv) || Date.now() - (rt.sampleAt ?? rt.waitSince) >= 3000) return end();
+      rt.sampleAt = Date.now();
+      if (rt.paused) return;
+      const p = Number(nv);
       rt.currentPressure = p;
       rt.pressureHistory.push({ ts: Date.now(), pressure: p });
       const recent = rt.pressureHistory.slice(-60);
@@ -522,16 +529,13 @@
       view.currentPressure = p; view.averagePressure = Number(rt.averagePressure.toFixed(1));
     };
     sensorDevice.onValue('sphincterPressure', applyPressure);
-    sensorDevice.readValue('sphincterPressure').then((values) => {
-      if (!rt.running) return;
-      const current = Array.isArray(values) ? values.find((value) => value !== null && value !== undefined) : values;
-      if (current !== null && current !== undefined) applyPressure(current);
-    }).catch((error) => addLog('warn', `读取当前气压失败: ${error && error.message || error}`));
     addLog('info', '气压寸止3阶段已启动');
     playVoice('edging_start', 'intro', function () { return rt.running; });
     render();
   }
   function end() {
+    if (!rt.running) return;
+    rt.running = false;
     try { setStrength(0); } catch (_) {}
     try { stopShockDev(); } catch (_) {}
     try { setLockOpen(true); } catch (_) {}
@@ -552,7 +556,17 @@
           rt.paused = !rt.paused;
           view.statusText = rt.paused ? t('已暂停') : t('运行中');
           view.btnText = rt.paused ? t('继续') : t('暂停');
-          if (rt.paused) setStrength(0);
+          if (rt.paused) {
+            clearTimeout(rt.shockTimer);
+            rt.isShocking = false;
+            rt.targetIntensity = rt.currentIntensity = 0;
+            stopShockDev();
+            setStrength(0);
+            setLockOpen(true);
+          } else {
+            rt.sampleAt = null;
+            rt.waitSince = rt.lastIntensityUpdateTs = Date.now();
+          }
           addLog('info', rt.paused ? '已暂停' : '已继续');
           render();
         } else if (name === 'addIntensity') {
@@ -719,11 +733,14 @@
   }
 
   let loopTimer = null;
+  let closed = false;
+  if (!hostBridge) window.addEventListener('pagehide', () => { closed = true; end(); });
   async function boot() {
     bindActions();
     if (typeof GameI18n !== 'undefined' && GameI18n.apply) GameI18n.apply();
     render();
-    try { await DeviceAPI.ready; } catch (_) {}
+    try { await DeviceAPI.ready; } catch (_) { return; }
+    if (closed) return;
     const p = DeviceAPI.params || {};
     Object.keys(cfg).forEach((k) => { if (p[k] !== undefined && p[k] !== null) cfg[k] = p[k]; });
     voicePlayer.setEnabled(p.voiceEnabled === undefined ? true : !!p.voiceEnabled);
