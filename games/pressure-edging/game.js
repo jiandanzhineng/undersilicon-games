@@ -303,7 +303,7 @@
   function loop() {
     if (!rt.running) return;
     const now = Date.now();
-    if (now >= rt.endTime || now - (rt.sampleAt ?? rt.waitSince) >= 3000) return end();
+    if (now >= rt.endTime || (!rt.paused && now - (rt.sampleAt ?? rt.waitSince) >= 3000)) return end();
     if (rt.paused || rt.sampleAt == null) { render(); return; }
     const dtSec = Math.max(0, (now - rt.lastUpdateTs) / 1000);
     rt.lastUpdateTs = now;
@@ -462,6 +462,7 @@
       const name = el.getAttribute('data-action');
       el.addEventListener('click', () => {
         if (name === 'pause') {
+          if (!rt.running) return;
           rt.paused = !rt.paused;
           view.paused = rt.paused;
           view.statusText = rt.paused ? t('已暂停') : t('运行中');

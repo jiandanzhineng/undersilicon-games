@@ -8,7 +8,7 @@
 //   { type:'device-property', role, deviceId, name:'button0'|'button1', value }  按钮 1/0（角色 qtz）
 //   { type:'action', name:'lock-key', role, deviceId }                         手动模式：锁按键
 //   { type:'device-event', role, deviceId, name:'key_clicked', payload }       设备原始消息（同上）
-// 开局补发的属性事件带 seed:true：按钮值只作为基线（等真实变化才判违规），压力保持 readValue 语义。
+// 开局补发的属性事件带 seed:true，不作为实时输入。
 // 兼容别名：pressure1 / sphincterPressure = tiptoePressure；buttonInput0/1 = button0/1。
 // 宿主只转发 deviceMap 里已映射设备的事件，且属性只在值真的变化时转发。
 
@@ -151,7 +151,7 @@ class MaidPunishmentCore {
     Object.assign(this.rt, {
       button0Pressed: false, button1Pressed: false, pressure1: null,
       pressureViolated: false, pressureViolatedSince: 0, lost: false,
-      shockEndedWhileLost: false, lastNoShockTs: nowMs, waitingForFreshInput: true,
+      shockEndedWhileLost: false, lastNoShockTs: nowMs, waitingForFreshInput: true, lastPressureMs: null,
     });
     return this._ok(nowMs);
   }
@@ -188,7 +188,10 @@ class MaidPunishmentCore {
     if (this.rt.paused && name !== 'unlock') return this._ok(nowMs);
     if (name === 'forceStart') this._forceStart(nowMs);
     else if (name === 'unlock') this._setLock(true, nowMs, true);
-    else if (name === 'shockOnce') this._manualShock(nowMs);
+    else if (name === 'shockOnce') {
+      if (this.rt.waitingForFreshInput || nowMs - this.rt.lastPressureMs >= 3000) return this._ok(nowMs);
+      this._manualShock(nowMs);
+    }
     else return this._fail('UNKNOWN_ACTION', '未知操作');
     return this._ok(nowMs);
   }
@@ -207,6 +210,8 @@ class MaidPunishmentCore {
       return this.stop(nowMs, 'disconnected');
     }
     if (this.rt.paused) return this._ok(nowMs);
+    if (!this.rt.waitingForManualStart && nowMs >= this.rt.endTimeMs) return this.stop(nowMs, 'duration');
+    if (this.rt.lastPressureMs != null && nowMs - this.rt.lastPressureMs >= 3000) return this.stop(nowMs, 'sensor-timeout');
     this._applyEvents(nowMs, rows);
     this._advance(nowMs);
     if (this.rt.running && !this.rt.waitingForManualStart && nowMs >= this.rt.endTimeMs) {
@@ -304,6 +309,7 @@ class MaidPunishmentCore {
       endTimeMs: 0,
       waitingForManualStart: false,
       waitingForFreshInput: true,
+      lastPressureMs: null,
       isLocked: false,
       lockedText: '',
       button0Pressed: false,
@@ -372,7 +378,6 @@ class MaidPunishmentCore {
       if (this.rt.waitingForManualStart || event.seed === true) continue;
       if (name === 'button0' || name === 'buttonInput0' || name === 'button1' || name === 'buttonInput1') {
         if (![0, 1, '0', '1', false, true].includes(event.value)) return this._finish(nowMs, 'invalid-sensor');
-        this.rt.waitingForFreshInput = false;
         this._onButton(
           nowMs,
           name === 'button0' || name === 'buttonInput0' ? 0 : 1,
@@ -384,6 +389,7 @@ class MaidPunishmentCore {
       // 三个名字都接受；同一 nowMs 内写同一个值不会重复判定。
       if (name === 'tiptoePressure' || name === 'pressure1' || name === 'sphincterPressure') {
         if (!Number.isFinite(event.value)) return this._finish(nowMs, 'invalid-sensor');
+        this.rt.lastPressureMs = nowMs;
         this.rt.waitingForFreshInput = false;
         this._onPressure(nowMs, event.value);
       }
@@ -423,8 +429,9 @@ class MaidPunishmentCore {
     const rt = this.rt;
     if (!rt.running || rt.paused || rt.waitingForManualStart) return;
     const lost = rt.button0Pressed || rt.button1Pressed || (rt.hasPressure && rt.pressureViolated);
+    const wasLost = rt.lost;
     rt.lost = lost;
-    if (lost && !rt.isShocking) {
+    if (lost && !wasLost && !rt.isShocking) {
       this._startShockSeq(nowMs);
       this._resetTd01(nowMs);
     } else if (!lost && rt.isShocking) {
@@ -515,11 +522,8 @@ class MaidPunishmentCore {
   _advance(nowMs) {
     const rt = this.rt;
     if (!rt.running || rt.paused || rt.waitingForManualStart) return;
-    // 页面版 loop 每 500ms 重新 eval 一次压力：值不再变化时靠它把防抖判成违规（game.js L156-158）
+    // Debounce only on fresh inputs. A timer cannot corroborate a stale reading.
     rt.remainingSec = Math.max(0, Math.ceil((rt.endTimeMs - nowMs) / 1000));
-    if (rt.hasPressure && rt.pressureViolatedSince && !rt.pressureViolated && rt.pressure1 != null) {
-      this._onPressure(nowMs, rt.pressure1);
-    }
     // 页面版顺序：压力补判 → 到点结束 → 电击时长 → TD01；结束这一 tick 不再推进 TD01
     if (nowMs >= rt.endTimeMs) return;
     if (rt.isShocking && rt.shockUntilMs && nowMs >= rt.shockUntilMs) {

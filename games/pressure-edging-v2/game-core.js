@@ -86,6 +86,7 @@ class PressureEdgingV2Core {
     this.rt.startedAtMs = nowMs;
     this.rt.waitSince = nowMs;
     this.rt.sampleAt = null;
+    this.rt.awaitBaseline = true;
     this.rt.endTime = nowMs + this.cfg.duration * 60000;
     this.rt.midIntensity = 0.5 * this.cfg.maxMotorIntensity;
     this.rt.lastUpdateTs = nowMs;
@@ -120,6 +121,7 @@ class PressureEdgingV2Core {
     this.rt.paused = false;
     this.rt.pauseStartedAt = 0;
     this.rt.sampleAt = null;
+    this.rt.awaitBaseline = true;
     this.rt.waitSince = this.rt.lastIntensityUpdateTs = nowMs;
     this.log('info', '已继续', nowMs);
     return this.result(nowMs);
@@ -195,6 +197,13 @@ class PressureEdgingV2Core {
       }
       if (this.rt.paused || event?.seed || event?.type !== 'sensor' || event.name !== 'sphincterPressure') continue;
       if (typeof event.value !== 'number' || !Number.isFinite(event.value)) return this.stop(nowMs, 'invalid-sensor');
+      // Legacy hosts replay an unmarked cached value at startup.
+      if (this.rt.awaitBaseline) {
+        this.rt.awaitBaseline = false;
+        this.rt.baselineAt = nowMs;
+        continue;
+      }
+      if (nowMs <= this.rt.baselineAt) continue;
       this.rt.sampleAt = nowMs;
       this.rt.currentPressure = event.value;
       this.rt.pressureHistory.push(this.rt.currentPressure);

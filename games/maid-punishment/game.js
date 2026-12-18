@@ -152,9 +152,7 @@
     if (rt.waitingForManualStart) return;
     if (!rt.isActive) return;
     if (rt.paused) return;
-    if (rt.hasPressure && rt.pressureViolatedSince && !rt.pressureViolated) {
-      evalPressure(rt.pressure1);
-    }
+    if (rt.lastPressureMs != null && Date.now() - rt.lastPressureMs >= 3000) return end();
     const elapsed = Date.now() - rt.startTime;
     const total = Math.max(1, Math.floor(cfg.duration)) * 60 * 1000;
     view.remainingSec = Math.max(0, Math.ceil((total - elapsed) / 1000));
@@ -178,6 +176,7 @@
   function start() {
     if (closed) return;
     rt.waitingForFreshInput = true;
+    rt.lastPressureMs = null;
     rt.startTime = Date.now();
     rt.isActive = !cfg.manualStart;
     rt.waitingForManualStart = !!cfg.manualStart;
@@ -191,7 +190,7 @@
       DeviceAPI.device(QTZ).onProperty(key, (nv) => {
         if (!rt.isActive || rt.paused) return;
         if (![0, 1, '0', '1', false, true].includes(nv)) return end();
-        rt.waitingForFreshInput = false;
+        if (rt.lastPressureMs != null && Date.now() - rt.lastPressureMs >= 3000) return end();
         rt[key + 'Pressed'] = Number(nv) === 1;
         onButtonsChanged();
       });
@@ -205,6 +204,8 @@
       tiptoeDevice.onValue('tiptoePressure', (nv) => {
         if (!rt.isActive || rt.paused) return;
         if (!Number.isFinite(nv)) return end();
+        if (rt.lastPressureMs != null && Date.now() - rt.lastPressureMs >= 3000) return end();
+        rt.lastPressureMs = Date.now();
         rt.waitingForFreshInput = false;
         evalPressure(nv);
       });
@@ -245,7 +246,7 @@
           render();
           if (!rt.paused) Object.assign(rt, {
             button0Pressed: false, button1Pressed: false, pressureViolated: false,
-            pressureViolatedSince: 0, lastNoShockTs: Date.now(), waitingForFreshInput: true,
+            pressureViolatedSince: 0, lastNoShockTs: Date.now(), waitingForFreshInput: true, lastPressureMs: null,
           });
         } else if (name === 'forceStart') {
           forceStart();

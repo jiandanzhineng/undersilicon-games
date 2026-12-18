@@ -486,7 +486,7 @@
   function loop() {
     if (!rt.running) return;
     const now = Date.now();
-    if (now >= rt.endTime || now - (rt.sampleAt ?? rt.waitSince) >= 3000) return end();
+    if (now >= rt.endTime || (!rt.paused && now - (rt.sampleAt ?? rt.waitSince) >= 3000)) return end();
     if (rt.paused || rt.sampleAt == null) return;
     calculateStateLogic();
     updateIntensity();
@@ -518,7 +518,6 @@
       if (rt.paused) return;
       if (!Number.isFinite(nv) || Date.now() - (rt.sampleAt ?? rt.waitSince) >= 3000) return end();
       rt.sampleAt = Date.now();
-      if (rt.paused) return;
       const p = Number(nv);
       rt.currentPressure = p;
       rt.pressureHistory.push({ ts: Date.now(), pressure: p });
@@ -553,6 +552,7 @@
       const name = el.getAttribute('data-action');
       el.addEventListener('click', () => {
         if (name === 'pause') {
+          if (!rt.running) return;
           rt.paused = !rt.paused;
           view.statusText = rt.paused ? t('已暂停') : t('运行中');
           view.btnText = rt.paused ? t('继续') : t('暂停');

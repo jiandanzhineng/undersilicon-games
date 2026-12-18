@@ -162,6 +162,10 @@
 
   function loop() {
     if (!rt.running) return;
+    if (rt.paused) {
+      if (Date.now() - rt.startTime >= cfg.duration * 60000) end();
+      return;
+    }
     if (Date.now() - (rt.sampleAt ?? rt.waitSince) >= 3000) return end();
     if (rt.sampleAt == null) return;
     const elapsedMs = Date.now() - rt.startTime;

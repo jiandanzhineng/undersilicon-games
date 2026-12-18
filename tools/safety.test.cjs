@@ -43,6 +43,69 @@ test('host pressure: no positive output before readings or after timeout', () =>
   }
 });
 
+test('host pressure: unmarked legacy replay alone cannot activate output', () => {
+  const Core = load('pressure-edging-v2');
+  const core = new Core();
+  core.start(100);
+  const cached = {type:'sensor', name:'sphincterPressure', value:core.cfg.criticalPressure};
+  for (const nowMs of [101,181,1200,3200]) {
+    const result = core.step({nowMs,events:nowMs===101?[cached]:[]});
+    assert.equal(unsafe(result.effects),false);
+  }
+  assert.equal(core.rt.ended,true);
+});
+
+test('rc-car: live IMU cannot refresh a cached or expired pressure sample', () => {
+  const Core = load('rc-car');
+  for (const seed of [true,false]) {
+    const core = new Core({params:{addonMode:1}});
+    core.start(1000);
+    for (let i=0; i<90; i++) {
+      const events = [{type:'device-property',role:'imu',name:'accel',value:[0,0,9.8+i%2*0.001]}];
+      if (!i) events.push({type:'device-property',role:'sensor',name:'pressure',value:1,seed});
+      assert.equal(unsafe(core.step({nowMs:1000+i*100,events}).effects),false);
+    }
+    assert.equal(core.rt.sensorOnline,true);
+    assert.equal(core.rt.hasPressure,false);
+  }
+});
+
+test('maid: a single pressure sample cannot be reused on a later tick', () => {
+  const Core = load('maid-punishment');
+  const core = new Core();
+  core.start(1000);
+  core.step({nowMs:1100,events:[{type:'device-property',role:'tiptoeSensor',name:'tiptoePressure',value:1}]});
+  core.step({nowMs:2900,events:[{type:'device-property',role:'qtz',name:'button0',value:0}]});
+  assert.equal(core.step({nowMs:4100,events:[]}).snapshot.ended,true);
+  const result = core.step({nowMs:12500,events:[]});
+  assert.equal(unsafe(result.effects),false);
+  assert.equal(result.snapshot.ended,true);
+});
+
+test('maid: unchanged buttons do not expire the session or prove pressure freshness', () => {
+  const Core = load('maid-punishment');
+  const core = new Core();
+  core.start(1000);
+  core.step({nowMs:1100,events:[{type:'device-property',role:'qtz',name:'button0',value:0}]});
+  const result = core.step({nowMs:12000,events:[]});
+  assert.equal(unsafe(result.effects),false);
+  assert.equal(result.snapshot.running,true);
+});
+
+test('rc-car: gaps and pauses cannot rearm a pressure alert', () => {
+  const Core = load('rc-car');
+  const core = new Core({params:{addonMode:2}});
+  core.start(1000);
+  const high = {type:'device-property',role:'sensor',name:'pressure',value:core.cfg.edgingCritical+1};
+  core.step({nowMs:1100,events:[high]});
+  core.step({nowMs:2200,events:[]});
+  assert.equal(core.rt.edgingLatched,true);
+  core.step({nowMs:2300,events:[high]});
+  core.pause(2400);
+  core.resume(2700);
+  assert.equal(core.rt.edgingLatched,true);
+});
+
 test('rc-car: paused manual command cannot produce output', () => {
   const Core = load('rc-car');
   const core = new Core();
@@ -129,8 +192,11 @@ for (const id of ['pelvic-training','pressure-edging','pressure-edging-v2','push
     assert.ok(game.rt.paused);
     calls.length=0;
     handlers.sample(1);
-    tick(100);
+    tick(3100);
+    assert.equal(game.rt.running,true);
+    assert.equal(game.rt.paused,true);
     actions.pause();
+    assert.equal(game.rt.paused,false);
     tick(3100);
     assert.equal(game.rt.running,false);
     handlers.sample(1);

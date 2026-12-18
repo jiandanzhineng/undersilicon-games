@@ -8,7 +8,7 @@
 //   { type:'device-property', role:'sensor', name:'pressure'|'sphincterPressure', value:number, seed? }
 //   { type:'device-event', role, deviceId, name:'disconnected', payload:{} }
 // 宿主按属性名转发，同一设备映射到多个角色时 role 只带一个，所以这里按 name 判断（契约第 3 节）。
-// 开局补发的事件带 seed:true：只作为基线/状态，不触发违规判定。
+// 开局补发的事件带 seed:true：不作为实时读数。
 // 姿态解码移植 frontend/src/utils/dan01Attitude.ts：quat int16×1/32768 归一化，
 // accel int16×0.00478515625 m/s²，gyro int16×0.0625 °/s，小端十六进制。
 
@@ -282,6 +282,7 @@ class RcCarCore {
     rt.paused = false;
     // 暂停期间不计时：恢复后按当前状态重新起算窗口，避免一恢复就按过期的截止时间判违规。
     // 总时长（endTimeMs）与其他宿主核心一致，不顺延。
+    if (rt.hasPressure) this._onPressureDisconnected(nowMs);
     rt.motionSamples = [];
     rt.addonBelowSinceMs = 0;
     if (rt.phase === PHASE.CALIBRATING) {
@@ -378,10 +379,13 @@ class RcCarCore {
     if (rows.some(e => e?.type === 'device-event' && ['disconnected','disconnect','offline'].includes(e.name))) {
       return this.stop(nowMs, 'disconnected');
     }
+    if (this.rt.paused) return this._ok(nowMs);
+    if (this.rt.hasPressure && nowMs - this.rt.lastPressureAtMs >= 1000) {
+      this._onPressureDisconnected(nowMs);
+    }
     if (hasEvents) this._applyEvents(nowMs, rows);
     this.rt.lastUpdateTs = nowMs;
-    // 暂停：只记状态，不推进时间、不判定、不出电击
-    if (!this.rt.paused) this._advance(nowMs);
+    this._advance(nowMs);
     return this._ok(nowMs);
   }
 
@@ -555,6 +559,7 @@ class RcCarCore {
       addonNoSensor: false,
       pressureDeviceId: '',
       pressureDisconnected: false,
+      lastPressureAtMs: null,
       hasPressure: false,
       pressure: null,
       quat: null,
@@ -729,6 +734,7 @@ class RcCarCore {
       const type = String(event.type || '');
       const name = String(event.name || '');
       const seed = event.seed === true;
+      if (seed) continue;
       const devId = event.deviceId != null ? String(event.deviceId).trim() : '';
       if (type === 'device-event') {
         const evName = name.toLowerCase();
@@ -763,13 +769,15 @@ class RcCarCore {
     const rt = this.rt;
     const hadLivePressure = rt.hasPressure || rt.pressure != null;
     rt.pressure = null;
+    rt.lastPressureAtMs = null;
     rt.hasPressure = false;
     rt.pressureDisconnected = true;
     rt.addonOk = null;
     rt.addonBelowSinceMs = 0;
     rt.addonPromptArmed = true;
     rt.edgingPhase = null;
-    rt.edgingLatched = false;
+    // A gap is not a return to the calm range. Require a fresh low reading.
+    rt.edgingLatched = true;
     rt.pressureLateStartMs = 0;
     rt.pressureLateSamples = [];
     if (rt.phase === PHASE.CALIBRATING) {
@@ -888,8 +896,10 @@ class RcCarCore {
   }
 
   _onPressure(nowMs, value, seed, devId = '') {
-    if (value == null) return;
+    if (seed) return;
+    if (value == null) return this._onPressureDisconnected(nowMs);
     const rt = this.rt;
+    rt.lastPressureAtMs = nowMs;
     if (devId) rt.pressureDeviceId = devId;
     const wasDisconnected = rt.pressureDisconnected;
     rt.pressureDisconnected = false;
@@ -912,10 +922,7 @@ class RcCarCore {
     }
     if (this.cfg.addonMode === 2) {
       rt.edgingPhase = this._edgingPhaseFor(value);
-      // seed 不是变化：开局就已在临界以上时只锁存，不电击
-      if (seed && rt.edgingPhase === 'EDGING') rt.edgingLatched = true;
     }
-    if (seed) return;
     // 违规判定统一在 _advance 里推进（同一 tick 也走那里），这里只更新状态
   }
 

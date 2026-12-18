@@ -72,7 +72,7 @@
   function loop() {
     if (!rt.running) return;
     const now = Date.now();
-    if (now - (rt.sampleAt ?? rt.waitSince) >= 3000) return end();
+    if (!rt.paused && now - (rt.sampleAt ?? rt.waitSince) >= 3000) return end();
     rt.lastUpdateTs = now;
     if (now >= rt.endTime) { end(); return; }
     if (rt.paused || rt.sampleAt == null) return;
