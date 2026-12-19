@@ -374,7 +374,7 @@
   }
 
   function triggerShock(force) {
-    if (!rt.running || rt.paused || rt.sampleAt == null || Date.now() - rt.sampleAt >= 3000) return;
+    if (!rt.running || rt.paused) return;
     if (!force && rt.isShocking) return;
     try {
       rt.isShocking = true; rt.shockCount += 1; view.shockCount = rt.shockCount;
@@ -485,9 +485,9 @@
   }
   function loop() {
     if (!rt.running) return;
+    if (rt.paused) return;
     const now = Date.now();
-    if (now >= rt.endTime || (!rt.paused && now - (rt.sampleAt ?? rt.waitSince) >= 3000)) return end();
-    if (rt.paused || rt.sampleAt == null) return;
+    if (now >= rt.endTime) { end(); return; }
     calculateStateLogic();
     updateIntensity();
     view.currentPressure = rt.currentPressure;
@@ -500,7 +500,6 @@
     const now = Date.now();
     voicePlayer.stop();
     rt.running = true; rt.paused = false; rt.startTime = now;
-    rt.waitSince = now; rt.sampleAt = null;
     rt.endTime = now + cfg.duration * 60 * 1000;
     rt.state = S.INITIAL_CALM; rt.stateTimer = 0; rt.recordedMidIntensity = 0; rt.endCalmLocked = false;
     rt.unRandomIntensity = 0; rt.targetIntensity = 0; rt.currentIntensity = 0;
@@ -510,15 +509,13 @@
     view.midPressure = cfg.midPressure; view.criticalPressure = cfg.criticalPressure;
     try {
       if (DeviceAPI.device(SENSOR).isMapped()) DeviceAPI.device(SENSOR).invoke('reporting', 'setReportDelay', { ms: 100 });
-      setStrength(0); setLockOpen(true); stopShockDev();
+      setStrength(0); setLockOpen(false); stopShockDev();
     } catch (_) {}
     const sensorDevice = DeviceAPI.device(SENSOR);
     const applyPressure = (nv) => {
       if (!rt.running) return;
-      if (rt.paused) return;
-      if (!Number.isFinite(nv) || Date.now() - (rt.sampleAt ?? rt.waitSince) >= 3000) return end();
-      rt.sampleAt = Date.now();
       const p = Number(nv);
+      if (!Number.isFinite(p)) return;
       rt.currentPressure = p;
       rt.pressureHistory.push({ ts: Date.now(), pressure: p });
       const recent = rt.pressureHistory.slice(-60);
@@ -528,6 +525,12 @@
       view.currentPressure = p; view.averagePressure = Number(rt.averagePressure.toFixed(1));
     };
     sensorDevice.onValue('sphincterPressure', applyPressure);
+    // 读数不变时宿主不转发，开局先读一次当前值作为起点
+    sensorDevice.readValue('sphincterPressure').then((values) => {
+      if (!rt.running) return;
+      const current = Array.isArray(values) ? values.find((value) => value !== null && value !== undefined) : values;
+      if (current !== null && current !== undefined) applyPressure(current);
+    }).catch((error) => addLog('warn', `读取当前气压失败: ${error && error.message || error}`));
     addLog('info', '气压寸止3阶段已启动');
     playVoice('edging_start', 'intro', function () { return rt.running; });
     render();
@@ -562,10 +565,8 @@
             rt.targetIntensity = rt.currentIntensity = 0;
             stopShockDev();
             setStrength(0);
-            setLockOpen(true);
           } else {
-            rt.sampleAt = null;
-            rt.waitSince = rt.lastIntensityUpdateTs = Date.now();
+            rt.lastIntensityUpdateTs = Date.now();
           }
           addLog('info', rt.paused ? '已暂停' : '已继续');
           render();

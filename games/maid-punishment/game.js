@@ -145,6 +145,7 @@
     if (rt.paused || rt.isActive || !rt.waitingForManualStart) return;
     rt.waitingForManualStart = false; rt.isActive = true;
     rt.startTime = Date.now(); rt.lastNoShockTs = Date.now();
+    setLock(false);
     view.statusText = t('运行中'); view.running = true;
     render();
   }
@@ -152,12 +153,14 @@
     if (rt.waitingForManualStart) return;
     if (!rt.isActive) return;
     if (rt.paused) return;
-    if (rt.lastPressureMs != null && Date.now() - rt.lastPressureMs >= 3000) return end();
+    if (rt.hasPressure && rt.pressureViolatedSince && !rt.pressureViolated) {
+      evalPressure(rt.pressure1);
+    }
     const elapsed = Date.now() - rt.startTime;
     const total = Math.max(1, Math.floor(cfg.duration)) * 60 * 1000;
     view.remainingSec = Math.max(0, Math.ceil((total - elapsed) / 1000));
     if (elapsed >= total) { end(); return; }
-    if (!rt.waitingForFreshInput && rt.hasTd01 && !rt.isShocking) {
+    if (rt.hasTd01 && !rt.isShocking) {
       const sinceNoShock = Date.now() - rt.lastNoShockTs;
       const needDelay = (cfg.td01DelaySeconds || 5) * 1000;
       if (!rt.td01Active && sinceNoShock >= needDelay) startTd01();
@@ -175,8 +178,6 @@
   }
   function start() {
     if (closed) return;
-    rt.waitingForFreshInput = true;
-    rt.lastPressureMs = null;
     rt.startTime = Date.now();
     rt.isActive = !cfg.manualStart;
     rt.waitingForManualStart = !!cfg.manualStart;
@@ -186,29 +187,24 @@
     view.statusText = rt.waitingForManualStart ? t('等待手动开启') : t('运行中');
     addLog('info', '女仆惩罚启动');
     // 监听 QTZ 按钮（button0/button1 属性）
-    for (const key of ['button0', 'button1']) {
-      DeviceAPI.device(QTZ).onProperty(key, (nv) => {
-        if (!rt.isActive || rt.paused) return;
-        if (![0, 1, '0', '1', false, true].includes(nv)) return end();
-        if (rt.lastPressureMs != null && Date.now() - rt.lastPressureMs >= 3000) return end();
-        rt[key + 'Pressed'] = Number(nv) === 1;
-        onButtonsChanged();
-      });
-    }
+    DeviceAPI.device(QTZ).onProperty('button0', (nv) => { rt.button0Pressed = (Number(nv) === 1); onButtonsChanged(); });
+    DeviceAPI.device(QTZ).onProperty('button1', (nv) => { rt.button1Pressed = (Number(nv) === 1); onButtonsChanged(); });
     // 监听踮脚压力（pressure1）——压力大于阈值视为踩住（违规）
     rt.hasPressure = DeviceAPI.device(TIPTOE).isMapped();
     view.hasPressure = rt.hasPressure;
     if (rt.hasPressure) {
       const tiptoeDevice = DeviceAPI.device(TIPTOE);
       try { tiptoeDevice.invoke('reporting', 'setReportDelay', { ms: 100 }); } catch (_) {}
-      tiptoeDevice.onValue('tiptoePressure', (nv) => {
-        if (!rt.isActive || rt.paused) return;
-        if (!Number.isFinite(nv)) return end();
-        if (rt.lastPressureMs != null && Date.now() - rt.lastPressureMs >= 3000) return end();
-        rt.lastPressureMs = Date.now();
-        rt.waitingForFreshInput = false;
-        evalPressure(nv);
-      });
+      const applyTiptoe = (nv) => {
+        const value = Number(nv);
+        if (Number.isFinite(value)) evalPressure(value);
+      };
+      tiptoeDevice.onValue('tiptoePressure', applyTiptoe);
+      tiptoeDevice.readValue('tiptoePressure').then((values) => {
+        if (!rt.isActive && !rt.waitingForManualStart) return;
+        const current = Array.isArray(values) ? values.find((value) => value !== null && value !== undefined) : values;
+        if (current !== null && current !== undefined) applyTiptoe(current);
+      }).catch((error) => addLog('warn', `读取当前踮脚压力失败: ${error && error.message || error}`));
       addLog('info', `踮脚压力监测已启用（阈值 ${cfg.tiptoePressureThreshold}，防抖 ${cfg.tiptoeDebounceMs}ms）`);
     }
     // 手动开启：监听锁按键
@@ -216,8 +212,10 @@
       DeviceAPI.device(LOCK).onMessage((payload) => {
         if (payload && payload.method === 'action' && payload.action === 'key_clicked') forceStart();
       });
+      setLock(true);
+    } else {
+      setLock(false);
     }
-    setLock(true);
     render();
   }
   function end() {
@@ -241,13 +239,10 @@
           rt.paused = !rt.paused;
           view.statusText = rt.paused ? t('已暂停') : t('运行中');
           view.btnText = rt.paused ? t('继续') : t('暂停');
-          if (rt.paused) { stopShockSeq(); stopTd01(); setLock(true); }
+          if (rt.paused) { stopShockSeq(); stopTd01(); }
           addLog('info', rt.paused ? '已暂停' : '已继续');
           render();
-          if (!rt.paused) Object.assign(rt, {
-            button0Pressed: false, button1Pressed: false, pressureViolated: false,
-            pressureViolatedSince: 0, lastNoShockTs: Date.now(), waitingForFreshInput: true, lastPressureMs: null,
-          });
+          if (!rt.paused) { rt.lastNoShockTs = Date.now(); applyTiptoeState(); } // 恢复后按当前传感器状态重新评估
         } else if (name === 'forceStart') {
           forceStart();
         } else if (name === 'unlock') {

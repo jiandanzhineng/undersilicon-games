@@ -166,8 +166,6 @@
       if (Date.now() - rt.startTime >= cfg.duration * 60000) end();
       return;
     }
-    if (Date.now() - (rt.sampleAt ?? rt.waitSince) >= 3000) return end();
-    if (rt.sampleAt == null) return;
     const elapsedMs = Date.now() - rt.startTime;
     const totalMs = cfg.duration * 60 * 1000;
     const remainMs = Math.max(0, totalMs - elapsedMs);
@@ -196,8 +194,6 @@
   }
   function start() {
     rt.startTime = Date.now();
-    rt.waitSince = rt.startTime;
-    rt.sampleAt = null;
     rt.running = true; rt.paused = false;
     rt.completedCount = 0; rt.consecutiveCount = 0; rt.phase = 'up';
     rt.lastActionTs = Date.now(); rt.lastIdleWarnTs = 0;
@@ -216,7 +212,6 @@
     DeviceAPI.device(QTZ).onMessage((payload) => {
       if (!rt.running || rt.paused) return;
       const now = Date.now();
-      if (rt.sampleAt == null || now - rt.sampleAt >= 3000) return;
       if (payload && payload.method === 'low') {
         if (rt.phase === 'up') { rt.phase = 'down'; rt.lastActionTs = now; addLog('info', '下降阶段'); }
       } else if (payload && payload.method === 'high') {
@@ -226,14 +221,16 @@
     const qtzDevice = DeviceAPI.device(QTZ);
     const applyDistance = (val) => {
       if (!rt.running) return;
-      if (rt.paused) return;
-      if (!Number.isFinite(val) || val <= 0 || Date.now() - (rt.sampleAt ?? rt.waitSince) >= 3000) return end();
-      rt.sampleAt = Date.now();
       rt.currentDistance = Number(val) ? (Number(val) / 10).toFixed(1) : 0;
       view.currentDistance = rt.currentDistance;
     };
     qtzDevice.onValue('distance', applyDistance);
-    setLock(true);
+    qtzDevice.readValue('distance').then((values) => {
+      if (!rt.running) return;
+      const current = Array.isArray(values) ? values.find((value) => value !== null && value !== undefined) : values;
+      if (current !== null && current !== undefined) applyDistance(current);
+    }).catch((error) => addLog('warn', `读取当前距离失败: ${error && error.message || error}`));
+    setLock(false);
     render();
   }
   function end() {
@@ -262,10 +259,8 @@
             stopShockSeq();
             stopVibrator();
             stopPJ01();
-            setLock(true);
           } else {
-            rt.sampleAt = null;
-            rt.waitSince = rt.lastActionTs = Date.now();
+            rt.lastActionTs = Date.now();
           }
           view.statusText = rt.paused ? t('已暂停') : t('运行中');
           view.btnText = rt.paused ? t('继续') : t('暂停');

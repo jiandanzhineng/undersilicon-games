@@ -57,7 +57,7 @@
   function setLockOpen(open) { if (DeviceAPI.device(LOCK).isMapped()) DeviceAPI.device(LOCK).invoke('lock', 'setOpen', { open: !!open }); }
 
   function triggerShock(force) {
-    if (!rt.running || rt.paused || rt.sampleAt == null || Date.now() - rt.sampleAt >= 3000) return;
+    if (!rt.running || rt.paused) return;
     if (!force && rt.isShocking) return;
     try {
       rt.isShocking = true;
@@ -71,11 +71,10 @@
   }
   function loop() {
     if (!rt.running) return;
+    if (rt.paused) return;
     const now = Date.now();
-    if (!rt.paused && now - (rt.sampleAt ?? rt.waitSince) >= 3000) return end();
     rt.lastUpdateTs = now;
     if (now >= rt.endTime) { end(); return; }
-    if (rt.paused || rt.sampleAt == null) return;
     const p = rt.currentPressure;
     const elapsed = (now - rt.phaseStartTs) / 1000;
     if (rt.phase === 'relax') {
@@ -124,8 +123,6 @@
   }
   function start() {
     const now = Date.now();
-    rt.waitSince = now;
-    rt.sampleAt = null;
     rt.running = true; rt.paused = false;
     rt.startTime = now; rt.endTime = now + cfg.duration * 60 * 1000;
     rt.lastUpdateTs = now; rt.phase = 'relax'; rt.phaseStartTs = now;
@@ -133,16 +130,14 @@
     view.running = true; view.startTime = now; view.statusText = t('放松阶段…');
     try {
       if (DeviceAPI.device(SENSOR).isMapped()) DeviceAPI.device(SENSOR).invoke('reporting', 'setReportDelay', { ms: 100 });
-      setLockOpen(true);
+      setLockOpen(false);
       stopShockDev();
     } catch (_) {}
     const sensorDevice = DeviceAPI.device(SENSOR);
     const applyPressure = (nv) => {
       if (!rt.running) return;
-      if (rt.paused) return;
-      if (!Number.isFinite(nv) || Date.now() - (rt.sampleAt ?? rt.waitSince) >= 3000) return end();
-      rt.sampleAt = Date.now();
       const p = Number(nv);
+      if (!Number.isFinite(p)) return;
       rt.currentPressure = p;
       if (rt.phase === 'relax') {
         if (rt.relaxMinPressure === 0) rt.relaxMinPressure = p;
@@ -151,6 +146,11 @@
       view.currentPressure = p;
     };
     sensorDevice.onValue('sphincterPressure', applyPressure);
+    sensorDevice.readValue('sphincterPressure').then((values) => {
+      if (!rt.running) return;
+      const current = Array.isArray(values) ? values.find((value) => value !== null && value !== undefined) : values;
+      if (current !== null && current !== undefined) applyPressure(current);
+    }).catch((error) => addLog('warn', `读取当前气压失败: ${error && error.message || error}`));
     addLog('info', '提肛训练已启动');
     render();
   }
@@ -180,10 +180,8 @@
             clearTimeout(rt.shockTimer);
             rt.isShocking = false;
             stopShockDev();
-            setLockOpen(true);
           } else {
-            rt.sampleAt = null;
-            rt.waitSince = rt.phaseStartTs = Date.now();
+            rt.phaseStartTs = Date.now();
             rt.phase = 'relax';
           }
           view.statusText = rt.paused ? t('已暂停') : (rt.phase === 'relax' ? t('放松阶段…') : t('提肛阶段…'));

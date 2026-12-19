@@ -8,12 +8,13 @@
 //   { type:'device-property', role, deviceId, name:'button0'|'button1', value }  按钮 1/0（角色 qtz）
 //   { type:'action', name:'lock-key', role, deviceId }                         手动模式：锁按键
 //   { type:'device-event', role, deviceId, name:'key_clicked', payload }       设备原始消息（同上）
-// 开局补发的属性事件带 seed:true，不作为实时输入。
+//   { type:'device-event', role, deviceId, name:'disconnected', payload:{} }   已映射设备断开：结束本局
+// 开局补发的属性事件带 seed:true：按钮值只作为基线（等真实变化才判违规），压力保持 readValue 语义。
 // 兼容别名：pressure1 / sphincterPressure = tiptoePressure；buttonInput0/1 = button0/1。
 // 宿主只转发 deviceMap 里已映射设备的事件，且属性只在值真的变化时转发。
 
 const GAME_ID = 'maid-punishment';
-const VERSION = '2.2.7';
+const VERSION = '2.2.8';
 const TITLE = '女仆偷懒惩罚';
 
 const LOG_LIMIT = 10;          // 页面日志面板保留最近 10 条（game.js L46）
@@ -121,8 +122,14 @@ class MaidPunishmentCore {
     this.rt.endTimeMs = nowMs + Math.max(MIN_DURATION_MINUTES, Math.floor(this.cfg.duration)) * 60000;
     this.rt.lastNoShockTs = nowMs;
     this.rt.remainingSec = Math.max(MIN_DURATION_MINUTES, Math.floor(this.cfg.duration)) * 60;
-    this.rt.waitingForManualStart = !!this.cfg.manualStart;
-    this._setLock(true, nowMs, false);
+    // 页面版 start()：非手动 → setLock(false)（加锁）；手动 → setLock(true)（解锁）并等锁按键
+    if (this.cfg.manualStart) {
+      this.rt.waitingForManualStart = true;
+      this._setLock(true, nowMs, false);
+    } else {
+      this.rt.waitingForManualStart = false;
+      this._setLock(false, nowMs, false);
+    }
     this._log('info', '女仆惩罚启动', nowMs);
     return this._ok(nowMs);
   }
@@ -136,7 +143,6 @@ class MaidPunishmentCore {
     // 页面版暂停按钮：先停正在进行的电击与 TD01，再置状态；总时长不顺延
     this._stopShockSeq(nowMs, false);
     this._stopTd01(nowMs, false);
-    this._setLock(true, nowMs, false);
     this._log('info', '已暂停', nowMs);
     return this._ok(nowMs);
   }
@@ -148,11 +154,8 @@ class MaidPunishmentCore {
     if (!this.rt.paused) return this._fail('NOT_PAUSED', '游戏未暂停');
     this.rt.paused = false;
     this._log('info', '已继续', nowMs);
-    Object.assign(this.rt, {
-      button0Pressed: false, button1Pressed: false, pressure1: null,
-      pressureViolated: false, pressureViolatedSince: 0, lost: false,
-      shockEndedWhileLost: false, lastNoShockTs: nowMs, waitingForFreshInput: true, lastPressureMs: null,
-    });
+    // 恢复后按当前传感器状态重新评估（页面版 L239）
+    this._applyTiptoeState(nowMs);
     return this._ok(nowMs);
   }
 
@@ -185,13 +188,11 @@ class MaidPunishmentCore {
     this._beginTurn();
     if (!Number.isFinite(nowMs)) return this._fail('INVALID_TIME', 'nowMs 必须是有限数字');
     if (!this.rt.running) return this._fail('NOT_RUNNING', '游戏未运行');
+    // 暂停中只允许解锁，不接受开表或手动电击
     if (this.rt.paused && name !== 'unlock') return this._ok(nowMs);
     if (name === 'forceStart') this._forceStart(nowMs);
     else if (name === 'unlock') this._setLock(true, nowMs, true);
-    else if (name === 'shockOnce') {
-      if (this.rt.waitingForFreshInput || nowMs - this.rt.lastPressureMs >= 3000) return this._ok(nowMs);
-      this._manualShock(nowMs);
-    }
+    else if (name === 'shockOnce') this._manualShock(nowMs);
     else return this._fail('UNKNOWN_ACTION', '未知操作');
     return this._ok(nowMs);
   }
@@ -206,13 +207,16 @@ class MaidPunishmentCore {
       if (hasEvents) this._log('debug', '游戏未运行，忽略设备事件', nowMs);
       return this._ok(nowMs);
     }
-    if (rows.some(e => e?.type === 'device-event' && ['disconnected','disconnect','offline'].includes(e.name))) {
+    // 设备事件照常处理：页面版暂停时 loop 直接 return，但设备回调
+    // （onProperty/onValue → evalPressure、onMessage → forceStart）不受暂停影响，
+    // 只有 applyTiptoeState 内部 return 才不因传感器触发电击。
+    // 已映射设备断开：立即结束本局，由宿主复位全部映射设备
+    if (rows.some((e) => e?.type === 'device-event' && ['disconnected', 'disconnect', 'offline'].includes(e.name))) {
       return this.stop(nowMs, 'disconnected');
     }
-    if (this.rt.paused) return this._ok(nowMs);
-    if (!this.rt.waitingForManualStart && nowMs >= this.rt.endTimeMs) return this.stop(nowMs, 'duration');
-    if (this.rt.lastPressureMs != null && nowMs - this.rt.lastPressureMs >= 3000) return this.stop(nowMs, 'sensor-timeout');
     this._applyEvents(nowMs, rows);
+    // 暂停：不推进时间、不评估传感器、不做结束判定（页面版 loop 前三行 return）
+    if (this.rt.paused) return this._ok(nowMs);
     this._advance(nowMs);
     if (this.rt.running && !this.rt.waitingForManualStart && nowMs >= this.rt.endTimeMs) {
       this._finish(nowMs, 'duration');
@@ -308,8 +312,6 @@ class MaidPunishmentCore {
       endedAtMs: 0,
       endTimeMs: 0,
       waitingForManualStart: false,
-      waitingForFreshInput: true,
-      lastPressureMs: null,
       isLocked: false,
       lockedText: '',
       button0Pressed: false,
@@ -349,7 +351,7 @@ class MaidPunishmentCore {
     if (rt.isShocking && rt.shockUntilMs > nowMs) candidates.push(rt.shockUntilMs);
     if (!rt.waitingForManualStart) {
       if (rt.td01Active) candidates.push((rt.lastTd01IncreaseTs || nowMs) + TD01_RAMP_MS);
-      else if (!rt.waitingForFreshInput && !rt.isShocking && rt.lastNoShockTs) {
+      else if (!rt.isShocking && rt.lastNoShockTs) {
         candidates.push(rt.lastNoShockTs + Math.round(orNumber(this.cfg.td01DelaySeconds, 5) * 1000));
       }
       if (rt.pressureViolatedSince && !rt.pressureViolated) {
@@ -367,6 +369,7 @@ class MaidPunishmentCore {
       if (!event || typeof event !== 'object') continue;
       const type = String(event.type || '');
       const name = String(event.name || '');
+      const value = toFinite(event.value);
       if (type === 'action') {
         if (name === 'lock-key' || name === 'lockKey') this._onLockKey(nowMs);
         continue;
@@ -375,30 +378,30 @@ class MaidPunishmentCore {
         if (name === 'key_clicked') this._onLockKey(nowMs);
         continue;
       }
-      if (this.rt.waitingForManualStart || event.seed === true) continue;
       if (name === 'button0' || name === 'buttonInput0' || name === 'button1' || name === 'buttonInput1') {
-        if (![0, 1, '0', '1', false, true].includes(event.value)) return this._finish(nowMs, 'invalid-sensor');
         this._onButton(
           nowMs,
           name === 'button0' || name === 'buttonInput0' ? 0 : 1,
-          Number(event.value) === 1,
+          value === 1,
+          { seed: event.seed === true },
         );
         continue;
       }
       // 踮脚压力：宿主按设备真实属性名转发（CUNZHI01 是 pressure1、QTZ 是 button0/1 派生），
       // 三个名字都接受；同一 nowMs 内写同一个值不会重复判定。
       if (name === 'tiptoePressure' || name === 'pressure1' || name === 'sphincterPressure') {
-        if (!Number.isFinite(event.value)) return this._finish(nowMs, 'invalid-sensor');
-        this.rt.lastPressureMs = nowMs;
-        this.rt.waitingForFreshInput = false;
-        this._onPressure(nowMs, event.value);
+        // 无效读数直接忽略，沿用上一次的值
+        if (value != null) this._onPressure(nowMs, value);
       }
     }
   }
 
-  _onButton(nowMs, index, pressed) {
+  _onButton(nowMs, index, pressed, { seed = false } = {}) {
     if (index === 0) this.rt.button0Pressed = pressed;
     else this.rt.button1Pressed = pressed;
+    // 开局补发的按钮基线只作为状态：页面版只监听按钮「变化」，启动时正在按住的按钮不电击，
+    // 必须等真实变化（松手后重新按下）才判违规。压力走 _onPressure，保持页面版 readValue 语义。
+    if (seed) return;
     this._applyTiptoeState(nowMs);
   }
 
@@ -419,6 +422,8 @@ class MaidPunishmentCore {
   }
 
   _onLockKey(nowMs) {
+    // 页面版锁按键回调直接调 forceStart()：守卫只看 isActive，不看 paused/等待状态。
+    // 暂停中收到锁按键，页面照样会开表（startTime 重置、setLock(false)），只是 paused 仍为真。
     if (!this.cfg.manualStart) return;
     if (!this.rt.running) return;
     this._forceStart(nowMs);
@@ -427,11 +432,11 @@ class MaidPunishmentCore {
   // 违规判定：按钮线或踮脚压力线任一成立 = 没踮脚
   _applyTiptoeState(nowMs) {
     const rt = this.rt;
+    // 暂停期间不因传感器触发电击（恢复时会重新评估）；等待手动开启时也不判违规
     if (!rt.running || rt.paused || rt.waitingForManualStart) return;
     const lost = rt.button0Pressed || rt.button1Pressed || (rt.hasPressure && rt.pressureViolated);
-    const wasLost = rt.lost;
     rt.lost = lost;
-    if (lost && !wasLost && !rt.isShocking) {
+    if (lost && !rt.isShocking) {
       this._startShockSeq(nowMs);
       this._resetTd01(nowMs);
     } else if (!lost && rt.isShocking) {
@@ -522,8 +527,11 @@ class MaidPunishmentCore {
   _advance(nowMs) {
     const rt = this.rt;
     if (!rt.running || rt.paused || rt.waitingForManualStart) return;
-    // Debounce only on fresh inputs. A timer cannot corroborate a stale reading.
+    // 页面版 loop 每 500ms 重新 eval 一次压力：值不再变化时靠它把防抖判成违规（game.js L156-158）
     rt.remainingSec = Math.max(0, Math.ceil((rt.endTimeMs - nowMs) / 1000));
+    if (rt.hasPressure && rt.pressureViolatedSince && !rt.pressureViolated && rt.pressure1 != null) {
+      this._onPressure(nowMs, rt.pressure1);
+    }
     // 页面版顺序：压力补判 → 到点结束 → 电击时长 → TD01；结束这一 tick 不再推进 TD01
     if (nowMs >= rt.endTimeMs) return;
     if (rt.isShocking && rt.shockUntilMs && nowMs >= rt.shockUntilMs) {
@@ -536,7 +544,7 @@ class MaidPunishmentCore {
     }
     // 页面版里「正在违规」时电击一直持续，TD01 因此始终被 isShocking 挡住；
     // 分离式下电击有时长上限，这里额外用 lost 挡住，避免连续违规时 TD01 反而开爬。
-    if (!rt.waitingForFreshInput && rt.hasTd01 && !rt.isShocking && !rt.lost) {
+    if (rt.hasTd01 && !rt.isShocking && !rt.lost) {
       if (!rt.td01Active && (nowMs - rt.lastNoShockTs) >= Math.round(orNumber(this.cfg.td01DelaySeconds, 5) * 1000)) {
         this._startTd01(nowMs);
       }
@@ -566,6 +574,7 @@ class MaidPunishmentCore {
     rt.endTimeMs = nowMs + Math.max(MIN_DURATION_MINUTES, Math.floor(this.cfg.duration)) * 60000;
     rt.lastNoShockTs = nowMs;
     rt.remainingSec = Math.max(MIN_DURATION_MINUTES, Math.floor(this.cfg.duration)) * 60;
+    this._setLock(false, nowMs, false);
   }
 
   _finish(nowMs, reason) {

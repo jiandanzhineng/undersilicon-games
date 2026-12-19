@@ -282,7 +282,7 @@
 
   // 占位：在后续 edit 中填充
   function triggerShock(force) {
-    if (!rt.running || rt.paused || rt.sampleAt == null || Date.now() - rt.sampleAt >= 3000) return;
+    if (!rt.running || rt.paused) return;
     if (!force && rt.isShocking) return;
     try {
       rt.isShocking = true;
@@ -302,11 +302,12 @@
 
   function loop() {
     if (!rt.running) return;
+    if (rt.paused) { render(); return; }
     const now = Date.now();
-    if (now >= rt.endTime || (!rt.paused && now - (rt.sampleAt ?? rt.waitSince) >= 3000)) return end();
-    if (rt.paused || rt.sampleAt == null) { render(); return; }
     const dtSec = Math.max(0, (now - rt.lastUpdateTs) / 1000);
     rt.lastUpdateTs = now;
+
+    if (now >= rt.endTime) { end(); return; }
 
     const pressure = rt.currentPressure;
     // 进入 mid 区间（临界值 * 0.85 ~ 临界值）时播 mid 语音，每次跨入都播
@@ -391,8 +392,6 @@
     rt.running = true;
     rt.paused = false;
     rt.startTime = now;
-    rt.waitSince = now;
-    rt.sampleAt = null;
     rt.endTime = now + cfg.duration * 60 * 1000;
     rt.lastUpdateTs = now;
     rt.edgingCount = 0;
@@ -407,7 +406,7 @@
     try {
       if (DeviceAPI.device(SENSOR).isMapped()) DeviceAPI.device(SENSOR).invoke('reporting', 'setReportDelay', { ms: 100 });
       setStrength(0);
-      setLockOpen(true);
+      setLockOpen(false);
       stopShock();
     } catch (e) { addLog('warn', '初始化设备失败: ' + (e && e.message || e)); }
 
@@ -415,10 +414,8 @@
     const sensorDevice = DeviceAPI.device(SENSOR);
     const applyPressure = (newVal) => {
       if (!rt.running) return;
-      if (rt.paused) return;
-      if (!Number.isFinite(newVal) || Date.now() - (rt.sampleAt ?? rt.waitSince) >= 3000) return end();
-      rt.sampleAt = Date.now();
       const p = Number(newVal);
+      if (!Number.isFinite(p)) return;
       rt.currentPressure = p;
       rt.maxPressure = Math.max(rt.maxPressure, p);
       rt.minPressure = Math.min(rt.minPressure, p);
@@ -430,6 +427,11 @@
       view.averagePressure = rt.averagePressure;
     };
     sensorDevice.onValue('sphincterPressure', applyPressure);
+    sensorDevice.readValue('sphincterPressure').then((values) => {
+      if (!rt.running) return;
+      const current = Array.isArray(values) ? values.find((value) => value !== null && value !== undefined) : values;
+      if (current !== null && current !== undefined) applyPressure(current);
+    }).catch((error) => addLog('warn', `读取当前气压失败: ${error && error.message || error}`));
     addLog('info', '气压寸止玩法已启动');
     playVoice('edging_start', 'intro', function () { return rt.running; });
     render();
@@ -473,10 +475,8 @@
             rt.currentIntensity = rt.targetIntensity = 0;
             stopShock();
             setStrength(0);
-            setLockOpen(true);
           } else {
-            rt.sampleAt = null;
-            rt.waitSince = rt.lastUpdateTs = Date.now();
+            rt.lastUpdateTs = Date.now();
           }
           addLog('info', rt.paused ? '已暂停' : '已继续');
           render();
