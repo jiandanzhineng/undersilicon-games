@@ -44,13 +44,22 @@ npm test          # jest（tests/）+ node --test tools/safety.test.cjs
 - `tests/` 是从客户端仓库迁来的游戏逻辑测试，按 `games/<id>/` 引用源码，只依赖本仓。宿主注入的 `/bridge-api/game-i18n.js` 副本放在 `tests/host/`，设备类型元数据快照放在 `tests/fixtures/`。
 - `tests/packagedCores.test.js` 对每款托管游戏跑一遍 `compile.cjs`，分别按 PC 和手机方式加载产物，并和源码对拍。
 - 部分用例要用真实 PC 宿主（`GameHostService`、`gameCoreResolver`），默认跳过。本地联调时指向 PC 后端运行：`PC_BACKEND_DIR=../control-panel/backend npx jest`。宿主契约本身由客户端仓库的测试负责。
+- 斗地主的可维护源码在 `sources/doudizhu-room/`（TypeScript + Bun，含玩法测试和三端联机测试）。`games/doudizhu-room/` 是它的构建产物，改玩法时改源码后重新构建并一起提交：
+
+```sh
+cd sources/doudizhu-room
+bun install --frozen-lockfile
+bun run typecheck && bun test
+bun scripts/build.ts   # 输出到 games/doudizhu-room，CI 会检查产物与提交一致
+```
+
 - 词库和语音素材工具：`tools/vocab-bank/`（输出默认 `games/vocab-game/banks`）、`tools/indextts/`（输出到 `games/rc-car/voices`）。
 
 ## 迁移边界
 
 - 所有游戏只在本仓维护，经游戏站发布。PC（control-panel）和手机（control_panel_mobile）仓库不再存放游戏源码和游戏逻辑测试，只在发版 CI 从站点拉官方包内置作离线基线，客户端只留宿主契约测试和最小假游戏包。
 - 起点为 `control-panel@3ba172d` 的 10 款正式游戏及历史随附 `surge-edging`，另含 `control_panel_mobile@3647dc4b` 的斗地主和房间 SDK。保留词库许可证和第三方代码声明。
-- 2026-12-20 补迁：`device-control` 1.0.6（`control-panel` develop，测试游戏，站点标记 `test`，不内置；`devices` 为空，靠宿主 `getDevices` 列出全部在线设备并允许按物理 ID 调用，手机端须补齐这两点才可用）；`breath-tide` 1.2.0（`control-panel` 分支 `feat/hx01-breath-game` 提交 `6190735`，新 ID，需 HX01 呼吸传感器）；对应游戏逻辑测试与 `tools/vocab-bank`、`tools/indextts`。
+- 2026-12-20 补迁：`device-control` 1.0.6（`control-panel` develop，测试游戏，站点标记 `test`，不内置；`devices` 为空，靠宿主 `getDevices` 列出全部在线设备并允许按物理 ID 调用，手机端须补齐这两点才可用）；`breath-tide` 1.2.0（`control-panel` 分支 `feat/hx01-breath-game` 提交 `6190735`，新 ID，需 HX01 呼吸传感器）；对应游戏逻辑测试（含 `pressureEdgingV2Core`、`surgeEdgingCore`）与 `tools/vocab-bank`、`tools/indextts`；斗地主源码与测试从 `control_panel_mobile` 的 `packages/doudizhu-game` 迁到 `sources/doudizhu-room/`，构建产物与站点 1.1.0 的 `game.js` 逐字节相同。
 - `pressure-edging-v2`、`surge-edging` 的核心及依赖已随游戏迁移。`surge-edging` 站点归属非官方（作者 DK），不能用本仓源码覆盖原作者；1.4.6 由管理员代发，作者不变，两端内置脚本对该 ID 加白名单。斗地主依赖 RoomAPI，先验证目标客户端支持再上架。目录中的源码不代表发布资格。
 - `heart-rate-trainer` 的历史官方特例只覆盖原始 1.0.0 固定摘要，后续版本须先核实作者及官方发布资格，不得直接套用特例。源码 1.0.1 与站点 1.0.0 的差别只有 `index.html` 和 `game-core.js` 里的版本号，玩法相同，所以不发布 1.0.1：发了会失去 1.0.0 固定摘要带来的官方身份，换不来任何改动。以后真有逻辑修改时再一并处理发布资格。
 - 遥控车以 PC 修复提交 `7bfc9ec` 和站点 1.0.3 为基线。首次独立发行候选为 1.0.4，禁止投稿早期迁移快照中的同号 1.0.3。
