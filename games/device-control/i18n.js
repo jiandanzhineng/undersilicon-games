@@ -1,0 +1,52 @@
+(function (root) {
+  'use strict';
+  if (!root.GameI18n || typeof root.GameI18n.register !== 'function') return;
+  root.GameI18n.register({
+    en: {
+      "串口": "Serial",
+      "远程": "Remote",
+      "强度": "Intensity",
+      "应用": "Apply",
+      "电击电压": "Shock voltage",
+      "开始": "Start",
+      "停止": "Stop",
+      "设备锁": "Device lock",
+      "加锁": "Lock",
+      "解锁": "Unlock",
+      "上报间隔": "Report interval",
+      "近距离阈值 (mm)": "Near threshold (mm)",
+      "远距离阈值 (mm)": "Far threshold (mm)",
+      "控制": "Control",
+      "实时数据": "Live data",
+      "压力": "Pressure",
+      "踮脚压力": "Tiptoe pressure",
+      "重量": "Weight",
+      "距离": "Distance",
+      "脚踏1": "Pedal 1",
+      "脚踏2": "Pedal 2",
+      "板载按键": "Onboard button",
+      "四元数": "Quaternion",
+      "加速度": "Acceleration",
+      "角速度": "Angular velocity",
+      "磁场": "Magnetic field",
+      "温度": "Temperature",
+      "高度": "Altitude",
+      "磁力计精度": "Magnetometer accuracy",
+      "心率": "Heart rate",
+      "状态": "Status",
+      "接触": "Contact",
+      "RR 间期": "RR interval",
+      "电量": "Battery",
+      "电击状态": "Shock status",
+      "电机强度": "Motor intensity",
+      "设备类型": "Device type",
+      "锁状态": "Lock status",
+      "近阈值": "Near threshold",
+      "远阈值": "Far threshold",
+      "{n} 台在线": "{n} online",
+      "{n} 台远程": "{n} remote",
+      "指令已发送": "Command sent",
+      "设备通道不可用": "Device channel unavailable"
+    }
+  });
+})(typeof window !== 'undefined' ? window : this);

@@ -1,0 +1,35 @@
+* { box-sizing:border-box }
+body { margin:0; min-height:100dvh; display:grid; grid-template-rows:auto 1fr auto;
+  font:16px/1.5 system-ui,sans-serif; color:#163e48; background:#f2f8f6; --water:#70d7bf }
+body[data-phase=hold] { --water:#ffcb78; background:#fff9ef }
+body[data-phase=recover] { --water:#ffa48b; background:#fff5ef }
+header,footer { padding:18px 4%; text-align:center; color:#42636a }
+header { display:flex; align-items:center; gap:18px; flex-wrap:wrap; border-bottom:1px solid #163e481a }
+strong { font-size:20px; color:#163e48 }
+#signal { margin-left:auto }
+#shock-status { padding:4px 10px; border-radius:999px; background:#e3f0f3; color:#42636a;
+  font-size:13px; white-space:nowrap }
+#shock-status[data-state=ready] { background:#e3f7ef; color:#11685f }
+#shock-status[data-state=active] { background:#ffe0c2; color:#87392e; font-weight:600 }
+body[data-shocking=true] .dial { box-shadow:0 0 0 5px #ffb46b66,0 0 30px #ff9b4a66 }
+input { accent-color:#147365; width:18px; height:18px; vertical-align:middle }
+main { text-align:center; align-self:center; padding:20px 12px }
+.dial { width:min(36vh,68vw,320px); aspect-ratio:1; margin:20px auto; border-radius:50%;
+  padding:9px; border:1px solid #93bdb7; background:white }
+#clock { border-radius:50%; height:100%; overflow:hidden; position:relative; isolation:isolate;
+  display:grid; place-items:center; background:#e3f0f3; font-size:72px; font-weight:600 }
+#clock:before { content:''; position:absolute; inset:auto 0 0; height:var(--level); z-index:-1;
+  background:var(--water); transition:height .12s linear }
+#clock:after { content:''; position:absolute; width:200%; height:14%; bottom:calc(var(--level) - 4%);
+  left:0; background:url(wave.svg) repeat-x 0 0 / 50% 100%; z-index:-1; animation:flow 8s linear infinite }
+@keyframes flow { to { transform:translateX(-50%) } }
+@media (prefers-reduced-motion:reduce) { #clock:after { animation:none } }
+h1 { font-size:30px; margin:0 }
+p { margin:6px auto 24px; color:#42636a }
+button { padding:12px 24px; min-width:128px; font:inherit; font-weight:600; border:0;
+  border-radius:8px; background:#11685f; color:white; cursor:pointer }
+button:disabled { background:#587479; cursor:default }
+#stop { background:#87392e }
+.actions { display:flex; justify-content:center; flex-wrap:wrap; gap:12px }
+footer { font-size:14px }
+@media(max-width:480px) { header { gap:8px; font-size:14px } strong { font-size:16px } h1 { font-size:24px } }

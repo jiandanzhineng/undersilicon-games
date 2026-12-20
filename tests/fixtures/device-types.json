@@ -1,0 +1,124 @@
+{
+  "vendorBattery": {
+    "key": "battery",
+    "name": "电量",
+    "unit": "%",
+    "chart": false
+  },
+  "CUNZHI01": {
+    "monitorData": [
+      {
+        "key": "pressure",
+        "name": "压力",
+        "unit": "kPa"
+      },
+      {
+        "key": "pressure1",
+        "name": "踮脚压力",
+        "unit": "kPa"
+      }
+    ],
+    "operations": [
+      {
+        "key": "start",
+        "name": "启动"
+      },
+      {
+        "key": "stop",
+        "name": "停止"
+      }
+    ]
+  },
+  "QTZ": {
+    "monitorData": [
+      {
+        "key": "distance",
+        "name": "距离",
+        "unit": "mm"
+      },
+      {
+        "key": "button0",
+        "name": "脚踏1",
+        "unit": "状态"
+      },
+      {
+        "key": "button1",
+        "name": "脚踏2",
+        "unit": "状态"
+      },
+      {
+        "key": "pressure1",
+        "name": "踮脚压力",
+        "unit": "kPa"
+      }
+    ],
+    "operations": []
+  },
+  "DAN01": {
+    "monitorData": [
+      {
+        "key": "quat",
+        "name": "四元数",
+        "unit": "",
+        "visualization": "attitude",
+        "chart": false
+      },
+      {
+        "key": "accel",
+        "name": "加速度",
+        "unit": "m/s²",
+        "chart": false
+      },
+      {
+        "key": "gyro",
+        "name": "角速度",
+        "unit": "°/s",
+        "chart": false
+      },
+      {
+        "key": "mag",
+        "name": "磁场",
+        "unit": "μT",
+        "chart": false
+      },
+      {
+        "key": "temperature",
+        "name": "温度",
+        "unit": "℃"
+      },
+      {
+        "key": "height",
+        "name": "高度",
+        "unit": "m"
+      },
+      {
+        "key": "mag_accuracy",
+        "name": "磁力计精度",
+        "unit": "",
+        "chart": false
+      },
+      {
+        "key": "button0",
+        "name": "板载按键",
+        "unit": "状态",
+        "chart": false
+      }
+    ],
+    "operations": [
+      {
+        "key": "magCalStart",
+        "name": "开始磁场校准",
+        "capability": "attitude",
+        "action": "startMagCalibration",
+        "input": {}
+      },
+      {
+        "key": "magCalEnd",
+        "name": "结束磁场校准",
+        "capability": "attitude",
+        "action": "endMagCalibration",
+        "input": {}
+      }
+    ]
+  }
+}

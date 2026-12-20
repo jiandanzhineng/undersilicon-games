@@ -22,6 +22,10 @@ jobs:
           node-version: 22
       - name: Check scripts
         run: find games -name '*.js' -print0 | xargs -0 -n1 node --check
+      - name: Install test dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Game logic tests
+        run: npx jest --ci
       - name: Check disconnect and pause with mock devices
         run: node --test tools/safety.test.cjs
       - name: Build and check reproducibility

@@ -1,0 +1,11 @@
+{
+  "name": "undersilicon-games",
+  "private": true,
+  "description": "硅基之下官方游戏源码与逻辑测试",
+  "scripts": {
+    "test": "jest && node --test tools/safety.test.cjs"
+  },
+  "devDependencies": {
+    "jest": "30.2.0"
+  }
+}
