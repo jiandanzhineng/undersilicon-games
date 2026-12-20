@@ -8,10 +8,11 @@
 </head>
 <body>
   <script type="application/json" id="game-manifest">
-    {"id":"doudizhu-room","title":"斗地主","description":"三人在线斗地主","version":"1.0.1","devices":[{"id":"punish","capabilities":["shock"],"required":true}],"params":[],"permissions":["room","device:room-action"]}
+    {"id":"doudizhu-room","title":"斗地主","description":"三人在线斗地主","version":"1.1.0","devices":[{"id":"punish","capabilities":["shock"],"required":true}],"params":[{"key":"shockIntensity","type":"number","default":12,"label":"惩罚电压","unit":"V","description":"本机输掉一局时的电击电压，只用本机设置","group":"punish","min":1,"max":30,"step":1,"device":"punish","recommended":"8–15"},{"key":"shockDuration","type":"number","default":1,"label":"惩罚时长","unit":"秒","description":"单次惩罚持续时间","group":"punish","min":0.5,"max":5,"step":0.5,"device":"punish"},{"key":"minShockInterval","type":"number","default":10,"label":"最短间隔","unit":"秒","description":"两次惩罚之间至少间隔多久，未到间隔的那局跳过","group":"punish","min":5,"max":300,"step":1,"device":"punish"}],"permissions":["room"]}
   </script>
   <main id="app" aria-label="斗地主"></main>
-  <script src="room-sdk.js"></script>
+  <script src="/bridge-api/device-api-bridge.js"></script>
+  <script src="/bridge-api/room-sdk.js"></script>
   <script src="game.js"></script>
 </body>
 </html>
