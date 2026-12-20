@@ -5,7 +5,7 @@
 'use strict';
 
 const GAME_ID = 'breath-tide';
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 const TITLE = '潮汐呼吸';
 const RECOVER_MS = 3000;
 const REST_MS = 3000;
@@ -176,6 +176,8 @@ class BreathTideCore {
     this.last = nowMs;
     this.active = -Infinity;
     this.state = null;
+    // 暂停前看到的停顿不再算数：恢复后须重新出现停顿读数才可能提醒
+    this.holdQuietSeen = false;
     this.lastUpdateMs = nowMs;
     this._log('info', '练习已继续，等待新的呼吸信号', nowMs);
     return this._ok(nowMs);
@@ -258,7 +260,10 @@ class BreathTideCore {
       if (!this.ended) this._finish(nowMs, 'done');
       return this._ok(nowMs);
     }
-    for (const ev of rows) {
+    // 同一批里先处理电刺激设备事件（如断线），再处理呼吸读数，避免先发出提醒再停机
+    const ordered = rows.filter((ev) => ev && typeof ev === 'object' && ev.role === 'shock')
+      .concat(rows.filter((ev) => !(ev && typeof ev === 'object' && ev.role === 'shock')));
+    for (const ev of ordered) {
       if (!ev || typeof ev !== 'object') continue;
       if (ev.type === 'device-property' || ev.type === 'device-event') this._handleEvent(ev, nowMs);
       if (this.ended) break;

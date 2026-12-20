@@ -33,7 +33,7 @@ function reachShock(params) {
 }
 
 test('shock is off by default; enabled default is 12V/800ms and one new breath during hold emits once', () => {
-  expect(VERSION).toBe('1.2.0');
+  expect(VERSION).toBe('1.2.1');
   expect(PARAMS).toEqual(expect.arrayContaining([
     expect.objectContaining({ key: 'breathSeconds', default: 12, min: 3, max: 120 }),
     expect.objectContaining({ key: 'pauseSeconds', default: 2, min: 1, max: 60 }),
@@ -266,4 +266,33 @@ test('voltage and duration are clamped to the configured caps', () => {
     breathSeconds: 12, pauseSeconds: 2, totalSeconds: 60,
     shockEnabled: false, shockVoltage: 1, shockDurationMs: 100,
   });
+});
+
+function reachQuietHold(params) {
+  const core = armedCore({ shockEnabled: true, ...params });
+  for (let t = 200; t <= 7200; t += 200) step(core, t, [raw(1)]);
+  for (let t = 7400; t <= 12000; t += 200) step(core, t, [raw(0)]);
+  expect(core.snapshot()).toMatchObject({ phase: 'hold', ready: true });
+  return core;
+}
+
+test('resume clears the quiet baseline: first breath after resume does not shock', () => {
+  const core = reachQuietHold({ pauseSeconds: 10 });
+  core.pause(12050);
+  core.resume(14000);
+  const first = step(core, 14050, [raw(1)]);
+  expect(first.effects.filter((e) => e.type === 'device.shock')).toEqual([]);
+  step(core, 14250, [raw(0)]);
+  const again = step(core, 14450, [raw(1)]);
+  expect(again.effects).toContainEqual(expect.objectContaining({ type: 'device.shock', role: 'shock' }));
+});
+
+test('shock disconnect in the same batch is handled before breath, in either order', () => {
+  const lost = { type: 'device-event', role: 'shock', name: 'disconnected' };
+  for (const events of [[raw(1), lost], [lost, raw(1)]]) {
+    const core = reachQuietHold();
+    const result = step(core, 12080, events);
+    expect(result.effects.filter((e) => e.type === 'device.shock')).toEqual([]);
+    expect(core.snapshot()).toMatchObject({ shockUnavailable: true, shockCount: 0 });
+  }
 });
