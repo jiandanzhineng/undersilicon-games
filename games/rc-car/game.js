@@ -572,14 +572,33 @@
     set('dtEnergy', fmtNum(motion.energy, 2));
     set('dtAccel', fmtNum(motion.accelStd, 2) + ' m/s²');
     set('dtGyro', fmtNum(motion.gyroMean, 1) + ' °/s');
+    var magAcc = s.magAccuracy;
+    var conf = s.headingConfidence === 'low' ? t('低') : t('高');
+    set('dtHeadingConf', (magAcc == null ? '--' : String(magAcc) + '/3') + ' · ' + conf);
     set('dtRaw', 'q ' + fmtArr(raw.quat) + ' | a ' + fmtArr(raw.accel) + ' | g ' + fmtArr(raw.gyro));
     var hint = $('#dirHint');
     if (hint) hint.textContent = s.ended ? t('已结束：显示最后一份快照的原始数据。') : t('左转时累计转角应增大；方向反了就打开「转向反向」。');
   }
 
+  function renderHeadingWarn(s) {
+    var warn = $('#headingWarn');
+    if (!warn) return;
+    var low = !!(s && s.headingConfidence === 'low');
+    var reason = s && s.headingConfidenceReason ? String(s.headingConfidenceReason) : '';
+    var text = '';
+    if (low && reason === 'mag') {
+      text = t('磁场受干扰或未校准，方向偏离判定已暂停');
+    } else if (low && (reason === 'jump' || reason === 'gap')) {
+      text = t('姿态信号波动，正在等待航向稳定');
+    }
+    warn.textContent = text;
+    warn.classList.toggle('show', !!text);
+  }
+
   function renderSnapshot(s) {
     renderPrompt(s);
     renderCompass(s);
+    renderHeadingWarn(s);
     renderEnergy(s);
     renderLevel(s);
     renderTiles(s);

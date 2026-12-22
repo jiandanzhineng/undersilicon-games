@@ -60,7 +60,11 @@
       "无": "None",
       "提肛": "Squeeze",
       "寸止": "Edging",
-      "连接中断，正在重连": "Link lost, reconnecting"
+      "连接中断，正在重连": "Link lost, reconnecting",
+      "磁场受干扰或未校准，方向偏离判定已暂停": "Magnetic interference or uncalibrated: heading check paused",
+      "姿态信号波动，正在等待航向稳定": "Attitude signal unstable: waiting for heading to settle",
+      "高": "High",
+      "低": "Low"
     }
   });
 })(typeof window !== 'undefined' ? window : this);

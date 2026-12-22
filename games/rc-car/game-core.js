@@ -5,6 +5,7 @@
 //
 // 事件（宿主 → 核心，manifest 声明 "events":"v2"）：
 //   { type:'device-property', role:'imu', name:'quat'|'accel'|'gyro', value:'<hex>', seed? }
+//   { type:'device-property', role:'imu', name:'mag_accuracy', value:0..3, seed? }
 //   { type:'device-property', role:'sensor', name:'pressure'|'sphincterPressure', value:number, seed? }
 //   { type:'device-event', role, deviceId, name:'disconnected', payload:{} }
 // 宿主按属性名转发，同一设备映射到多个角色时 role 只带一个，所以这里按 name 判断（契约第 3 节）。
@@ -13,18 +14,31 @@
 // accel int16×0.00478515625 m/s²，gyro int16×0.0625 °/s，小端十六进制。
 
 const GAME_ID = 'rc-car';
-const VERSION = '1.0.6';
+const VERSION = '1.0.7';
 const TITLE = '遥控车';
 
 const LOG_LIMIT = 20;
 const MOTION_WINDOW_MS = 1000;      // 动作能量统计窗口
+const HEADING_SMOOTH_WINDOW_MS = 600; // 直线移动跑偏判定的航向平滑窗口
+const MAX_HEADING_SAMPLES = 60;     // 约 3 秒 @50ms
 const HOLD_KEEPALIVE_MS = 1200;     // 按住指令重发超时（契约 1200ms）
 const IMU_OFFLINE_MS = 2000;        // IMU 无数据多久视为离线
 const SENSOR_WAIT_MS = 2000;        // 附加规则开启后等 sensor 数据的额外时长（calibSec 之后）
 const PRESSURE_BASELINE_MS = 1000;  // 校准后才有压力数据时，用这段时长内的样本平均作基线
 const ADDON_NO_SENSOR_MS = 3000;    // 校准结束后多久仍无压力数据 → addon.state = no-sensor
-const MAX_YAW_JUMP_DEG = 90;        // 单帧转角超过这个值视为跳变，忽略
-const GRAVITY_LP_ALPHA = 0.2;       // 传感器系加速度低通系数
+const MAX_YAW_JUMP_DEG = 90;        // 单帧转角最大合理跳变上限
+const MAX_YAW_RATE_DPS = 360;       // 合理最大偏航角速度 (°/s)，用于按 dt 限速
+const MIN_YAW_JUMP_LIMIT_DEG = 25;  // 短 dt 下的单帧跳变门限下限
+const HEADING_MAX_DT_MS = IMU_OFFLINE_MS; // 与 IMU 在线超时对齐，避免稀疏在线帧恢复死锁
+const HEADING_RECOVER_FRAMES = 6;   // 异常/低磁精度恢复滞回所需连续稳定帧数
+const HEADING_TILT_FREEZE_RATE_DPS = 260;  // 倾角突变冻结门限 (°/s)，正常爬行晃动约 100~150°/s
+const HEADING_TILT_FREEZE_MIN_DEG = 15;    // 短 dt 下的倾角冻结下限
+const HEADING_TILT_SETTLED_RATE_DPS = 200; // 恢复滞回时的倾角稳定门限 (°/s)
+const HEADING_TILT_SETTLED_MIN_DEG = 10;   // 短 dt 下的倾角稳定下限
+const HEADING_TWIST_NORM_MIN = 0.25;     // Swing-Twist Z 分量接近 180° 奇点门限
+const HEADING_REANCHOR_TWIST_NORM = 0.4; // 姿态稳定且离锚点较远时主动无损重锚
+const MAG_ACCURACY_MIN_OK = 2;      // 磁力计精度 0~3：<2 视为强磁干扰或未校准
+const GRAVITY_LP_ALPHA = 0.2;       // 传感器系加速度低通系数（无 quat 时兜底）
 const MAX_MOTION_SAMPLES = 240;     // 约 12 秒 @50ms
 const MAX_CALIB_SAMPLES = 400;
 const MANUAL_SHOCK_COOLDOWN_MS = 1000;
@@ -196,7 +210,49 @@ function normalize3(v) {
   return [v[0] / n, v[1] / n, v[2] / n];
 }
 
+function alignQuatHemisphere(qPrev, qNew) {
+  if (!qPrev || !qNew) return qNew;
+  const dot = qPrev.w * qNew.w + qPrev.x * qNew.x + qPrev.y * qNew.y + qPrev.z * qNew.z;
+  return dot < 0 ? { w: -qNew.w, x: -qNew.x, y: -qNew.y, z: -qNew.z } : qNew;
+}
+
+// 由机体到世界（world +Z 向上）的单位四元数反推机体系下的单位重力（向上）方向
+function gravityFromQuat(q) {
+  if (!q) return null;
+  return normalize3(rotateVec(quatConj(q), [0, 0, 1]));
+}
+
+function vecAngleDeg(a, b) {
+  if (!a || !b) return 0;
+  const ua = normalize3(a);
+  const ub = normalize3(b);
+  if (!ua || !ub) return 0;
+  const dot = clamp(ua[0] * ub[0] + ua[1] * ub[1] + ua[2] * ub[2], -1, 1);
+  return (Math.acos(dot) * 180) / Math.PI;
+}
+
+function unwrapAngleDeg(prevDeg, rawDeg) {
+  let diff = rawDeg - prevDeg;
+  while (diff > 180) diff -= 360;
+  while (diff < -180) diff += 360;
+  return prevDeg + diff;
+}
+
+// 相对锚点四元数 qAnchor 的世界系 +Z 轴 Swing-Twist 偏航角（度，[-180, 180]）。
+// qNew = qRel * qAnchor，绕世界 +Z 轴的 twist 分量为 (qRel.w, 0, 0, qRel.z)。
+// 左转（俯视逆时针）为正；接近 180° 翻转奇点时 twistNorm 趋近 0，调用方应冻结或重锚。
+function relativeYawZDeg(qAnchor, qNew) {
+  if (!qAnchor || !qNew) return null;
+  let qr = quatMul(qNew, quatConj(qAnchor));
+  if (qr.w < 0) qr = { w: -qr.w, x: -qr.x, y: -qr.y, z: -qr.z };
+  const twistNorm = Math.hypot(qr.w, qr.z);
+  if (!(twistNorm > 1e-9)) return { deg: 0, twistNorm: 0 };
+  const deg = (2 * Math.atan2(qr.z, qr.w) * 180) / Math.PI;
+  return { deg, twistNorm };
+}
+
 // 相邻两帧的世界系相对旋转（qNew * qPrev^-1）→ 旋转矢量在竖直轴上的投影，单位度。
+// 保留导出供纯函数测试与工具使用。
 // 四元数 w<0 时整体取反（最短弧），单帧跳变 > MAX_YAW_JUMP_DEG 返回 null（忽略）。
 // 轴朝上（world +Z）时，正角度 = 从上往下看的逆时针 = 左转。
 function yawDeltaDeg(qPrev, qNew, axis) {
@@ -289,10 +345,12 @@ class RcCarCore {
       rt.calibEndMs = nowMs + Math.max(1, this.cfg.calibSec) * 1000;
       rt.calibAccel = [];
       rt.calibAccelVecs = [];
+      rt.calibQuatGravityVecs = [];
       rt.calibGyro = [];
       rt.calibPressure = [];
     } else if (rt.command) {
       rt.command.windowRef = this._heading();
+      if (DRIVE_CMDS.has(rt.command.cmd)) rt.command.headingRef = this._heading();
       const windowSec = POSTURE_CMDS.has(rt.command.cmd) ? this.cfg.postureSec : this.cfg.reactionSec;
       rt.command.deadlineMs = nowMs + Math.max(0, windowSec) * 1000;
       if (!rt.command.violated) rt.command.status = 'pending';
@@ -427,6 +485,9 @@ class RcCarCore {
       heading: round1(heading),
       headingRef: round1(headingRef),
       headingDelta: round1(heading - headingRef),
+      headingConfidence: this._headingConfidence(),
+      headingConfidenceReason: this._headingConfidenceReason(),
+      magAccuracy: rt.magAccuracy,
       turnInvert: !!this.cfg.turnInvert,
       voiceEnabled: this.cfg.voiceEnabled !== false,
       motion,
@@ -547,9 +608,10 @@ class RcCarCore {
       calibRetries: 0,
       calibAccel: [],
       calibAccelVecs: [],
+      calibQuatGravityVecs: [],
       calibGyro: [],
       calibPressure: [],
-      baseline: { accelStd: 0, gyroMean: 0, pressure: null, gravity: null },
+      baseline: { accelStd: 0, gyroMean: 0, pressure: null, gravity: null, quatGravity: null },
       pressurePending: false,
       sensorWaitUntilMs: 0,
       sensorWarned: false,
@@ -564,8 +626,19 @@ class RcCarCore {
       accel: null,
       gyro: null,
       gravity: null,
+      quatGravity: null,
+      lastQuatGravity: null,
       vertical: [0, 0, 1],
       headingRaw: 0,
+      headingAnchorQuat: null,
+      headingAnchorDeg: 0,
+      headingRelDeg: 0,
+      headingSamples: [],
+      lastQuatAtMs: 0,
+      lastCandidateQuat: null,
+      magAccuracy: null,
+      headingLowReason: '',
+      headingStableCount: 0,
       imuDeviceId: '',
       hasImu: false,
       lastImuAtMs: 0,
@@ -653,6 +726,66 @@ class RcCarCore {
     return this.cfg.turnInvert ? -this.rt.headingRaw : this.rt.headingRaw;
   }
 
+  _headingConfidenceReason() {
+    const rt = this.rt;
+    if (rt.magAccuracy != null && rt.magAccuracy < MAG_ACCURACY_MIN_OK) return 'mag';
+    if (rt.phase === PHASE.POSTURE) return 'posture';
+    return rt.headingLowReason || '';
+  }
+
+  _headingConfidence() {
+    return this._headingConfidenceReason() ? 'low' : 'high';
+  }
+
+  _pushHeadingSample(nowMs, rawHeading) {
+    const samples = this.rt.headingSamples;
+    samples.push({ ts: nowMs, raw: rawHeading });
+    if (samples.length > MAX_HEADING_SAMPLES) samples.splice(0, samples.length - MAX_HEADING_SAMPLES);
+  }
+
+  _smoothedHeading(nowMs, afterMs = 0) {
+    const rt = this.rt;
+    const cutoff = nowMs - HEADING_SMOOTH_WINDOW_MS;
+    const rows = rt.headingSamples.filter(
+      (row) => row.ts >= cutoff && row.ts <= nowMs && (!(afterMs > 0) || row.ts >= afterMs),
+    );
+    if (!rows.length) return this._heading();
+    const rawMean = mean(rows.map((row) => row.raw));
+    return this.cfg.turnInvert ? -rawMean : rawMean;
+  }
+
+  _reanchorHeading(q) {
+    if (!q) return;
+    const rt = this.rt;
+    rt.headingAnchorQuat = { ...q };
+    rt.headingAnchorDeg = rt.headingRaw;
+    rt.headingRelDeg = 0;
+  }
+
+  _refreshActiveHeadingRef(nowMs) {
+    const rt = this.rt;
+    if (!rt.command) return;
+    const h = this._heading();
+    if (DRIVE_CMDS.has(rt.command.cmd)) {
+      rt.command.headingRef = h;
+      rt.headingSamples = [{ ts: nowMs, raw: rt.headingRaw }];
+    } else if (TURN_CMDS.has(rt.command.cmd)) {
+      rt.command.windowRef = h;
+    }
+  }
+
+  _enterHeadingLow(nowMs, reason) {
+    const rt = this.rt;
+    const prev = rt.headingLowReason;
+    rt.headingLowReason = reason;
+    rt.headingStableCount = 0;
+    if (prev !== reason) {
+      if (reason === 'mag') this._log('warn', '磁场受干扰或未校准，方向偏离判定已暂停', nowMs);
+      else if (reason === 'jump') this._log('warn', '姿态突变，已冻结航向等待稳定', nowMs);
+      else if (reason === 'gap') this._log('warn', '姿态数据间隔过大，等待重新稳定', nowMs);
+    }
+  }
+
   _commandProgress() {
     const c = this.rt.command;
     if (!c) return 0;
@@ -673,12 +806,12 @@ class RcCarCore {
 
   _tiltDeg() {
     const rt = this.rt;
+    // 优先使用四元数反推重力方向（不受爬行/步行线性加速度冲击），无四元数基线时回落加速度基线
+    if (rt.quatGravity && rt.baseline.quatGravity) {
+      return vecAngleDeg(rt.quatGravity, rt.baseline.quatGravity);
+    }
     if (!rt.gravity || !rt.baseline.gravity) return 0;
-    const unit = normalize3(rt.gravity);
-    if (!unit) return 0;
-    const base = rt.baseline.gravity;
-    const dot = clamp(unit[0] * base[0] + unit[1] * base[1] + unit[2] * base[2], -1, 1);
-    return (Math.acos(dot) * 180) / Math.PI;
+    return vecAngleDeg(rt.gravity, rt.baseline.gravity);
   }
 
   _log(level, message, atMs) {
@@ -758,6 +891,7 @@ class RcCarCore {
       if (name === 'quat') this._onQuat(nowMs, event.value, devId);
       else if (name === 'accel') this._onAccel(nowMs, event.value, devId);
       else if (name === 'gyro') this._onGyro(nowMs, event.value, devId);
+      else if (name === 'mag_accuracy') this._onMagAccuracy(nowMs, toFinite(event.value), devId);
       else if (this._isPressureName(name)) this._onPressure(nowMs, toFinite(event.value), seed, devId);
     }
   }
@@ -817,32 +951,144 @@ class RcCarCore {
     this.rt.lastImuAtMs = nowMs;
   }
 
-  // 竖直轴：把低通后的传感器系加速度转到世界系并归一化，作为「重力方向」；
-  // 强制指向世界 +Z（DAN01 融合世界系 Z 向上），这样左转（俯视逆时针）为正。
-  // 没有加速度时回落到世界 Z。
-  _verticalAxis() {
+  _onMagAccuracy(nowMs, value, devId = '') {
+    if (value == null) return;
+    if (devId) this.rt.imuDeviceId = devId;
+    const acc = Math.round(clamp(value, 0, 3));
     const rt = this.rt;
-    if (rt.gravity && rt.quat) {
-      const world = rotateVec(rt.quat, rt.gravity);
-      const unit = normalize3(world);
-      if (unit) return unit[2] < 0 ? [-unit[0], -unit[1], -unit[2]] : unit;
+    const prev = rt.magAccuracy;
+    rt.magAccuracy = acc;
+    if (acc < MAG_ACCURACY_MIN_OK) {
+      this._enterHeadingLow(nowMs, 'mag');
+    } else if (prev != null && prev < MAG_ACCURACY_MIN_OK && rt.headingLowReason === 'mag') {
+      // 磁场精度恢复后先清零稳定计数，等待连续稳定帧滞回恢复
+      rt.headingStableCount = 0;
     }
+  }
+
+  // 世界系竖直轴固定为 +Z（DAN01 融合世界系 Z 向上），不再用含运动加速度的 accel 动态构轴。
+  _verticalAxis() {
     return [0, 0, 1];
   }
 
   _onQuat(nowMs, value, devId = '') {
-    const q = decodeQuat(value);
-    if (!q) return;
+    const rawQ = decodeQuat(value);
+    if (!rawQ) return;
     this._touchImu(nowMs, devId);
     const rt = this.rt;
     const previous = rt.quat;
+    const q = alignQuatHemisphere(previous, rawQ);
     rt.quat = q;
-    // 竖直轴用「当前帧四元数 × 低通后的传感器系加速度」估计（世界系重力方向）
-    const axis = this._verticalAxis();
-    rt.vertical = axis;
-    if (previous) {
-      const delta = yawDeltaDeg(previous, q, axis);
-      if (delta != null) rt.headingRaw += delta;
+    rt.vertical = this._verticalAxis();
+
+    const dtMs = rt.lastQuatAtMs > 0 ? Math.max(0, nowMs - rt.lastQuatAtMs) : 0;
+    const effDtSec = Math.max(dtMs, 50) / 1000;
+    const maxTiltFreezeDeg = clamp(HEADING_TILT_FREEZE_RATE_DPS * effDtSec, HEADING_TILT_FREEZE_MIN_DEG, 45);
+    const maxTiltSettledDeg = clamp(HEADING_TILT_SETTLED_RATE_DPS * effDtSec, HEADING_TILT_SETTLED_MIN_DEG, 35);
+
+    const qGravity = gravityFromQuat(q);
+    const prevQGravity = rt.lastQuatGravity;
+    const tiltStep = prevQGravity && qGravity ? vecAngleDeg(prevQGravity, qGravity) : 0;
+    const tiltJump = prevQGravity != null && tiltStep > maxTiltFreezeDeg;
+    if (qGravity) {
+      rt.lastQuatGravity = qGravity;
+      // 单帧倾角突跳视为疑似坏帧：暂不写入 rt.quatGravity，防止同 tick 误触发 posture-broken 电击；
+      // 若下一帧仍在相近倾角（tiltStep 回落），则确认是真实姿态变化并立即采纳。
+      if (!tiltJump) {
+        rt.quatGravity = qGravity;
+        if (rt.phase === PHASE.CALIBRATING) {
+          rt.calibQuatGravityVecs.push(qGravity.slice());
+          if (rt.calibQuatGravityVecs.length > MAX_CALIB_SAMPLES) rt.calibQuatGravityVecs.shift();
+        } else if (!rt.baseline.quatGravity) {
+          rt.baseline.quatGravity = qGravity.slice();
+        }
+      }
+    }
+
+    const prevCandidate = rt.lastCandidateQuat;
+    rt.lastQuatAtMs = nowMs;
+    rt.lastCandidateQuat = q;
+
+    if (!rt.headingAnchorQuat) {
+      this._reanchorHeading(q);
+      this._pushHeadingSample(nowMs, rt.headingRaw);
+      return;
+    }
+
+    const magLow = rt.magAccuracy != null && rt.magAccuracy < MAG_ACCURACY_MIN_OK;
+    if (magLow) {
+      this._enterHeadingLow(nowMs, 'mag');
+      return;
+    }
+
+    const inPosture = rt.phase === PHASE.POSTURE;
+    if (inPosture || tiltJump) {
+      this._enterHeadingLow(nowMs, 'posture');
+      return;
+    }
+
+    const maxStepDeg = clamp(
+      MAX_YAW_RATE_DPS * effDtSec,
+      MIN_YAW_JUMP_LIMIT_DEG,
+      MAX_YAW_JUMP_DEG,
+    );
+
+    // 低置信度恢复滞回：要求相邻帧角速度与倾角均连续稳定，确认稳定后再无损重锚并刷新参考
+    if (rt.headingLowReason) {
+      if (dtMs > HEADING_MAX_DT_MS) {
+        rt.headingStableCount = 0;
+        return;
+      }
+      const stepRel = prevCandidate ? relativeYawZDeg(prevCandidate, q) : null;
+      const stepOk = !!stepRel
+        && stepRel.twistNorm >= HEADING_TWIST_NORM_MIN
+        && Math.abs(stepRel.deg) <= maxStepDeg
+        && tiltStep <= maxTiltSettledDeg;
+      if (stepOk) {
+        rt.headingStableCount += 1;
+        if (rt.headingStableCount >= HEADING_RECOVER_FRAMES) {
+          const prevReason = rt.headingLowReason;
+          rt.headingLowReason = '';
+          rt.headingStableCount = 0;
+          this._reanchorHeading(q);
+          this._refreshActiveHeadingRef(nowMs);
+          this._pushHeadingSample(nowMs, rt.headingRaw);
+          if (prevReason === 'mag') this._log('info', '磁场信号稳定，方向判定已恢复', nowMs);
+          else if (prevReason === 'jump' || prevReason === 'gap') this._log('info', '航向信号稳定，已恢复方向判定', nowMs);
+        }
+      } else {
+        rt.headingStableCount = 0;
+      }
+      return;
+    }
+
+    const rel = relativeYawZDeg(rt.headingAnchorQuat, q);
+    if (!rel || rel.twistNorm < HEADING_TWIST_NORM_MIN) {
+      this._enterHeadingLow(nowMs, 'jump');
+      return;
+    }
+
+    const unwrapped = unwrapAngleDeg(rt.headingRelDeg, rel.deg);
+    const delta = unwrapped - rt.headingRelDeg;
+    // 超过 HEADING_MAX_DT_MS 的静默：若为静止去重后微小变动（<= MIN_YAW_JUMP_LIMIT_DEG）直接放行，否则判 gap 冻结
+    if (dtMs > HEADING_MAX_DT_MS) {
+      if (Math.abs(delta) > MIN_YAW_JUMP_LIMIT_DEG) {
+        this._enterHeadingLow(nowMs, 'gap');
+        return;
+      }
+    } else if (Math.abs(delta) > maxStepDeg) {
+      // 异常跳变：保持上一有效航向冻结，绝不拿坏帧重锚
+      this._enterHeadingLow(nowMs, 'jump');
+      return;
+    }
+
+    rt.headingRelDeg = unwrapped;
+    rt.headingRaw = rt.headingAnchorDeg + unwrapped;
+    this._pushHeadingSample(nowMs, rt.headingRaw);
+
+    // 姿态稳定且接近奇点区边缘时无损重锚，避免继续转向进入奇点
+    if (rel.twistNorm < HEADING_REANCHOR_TWIST_NORM && tiltStep <= maxTiltSettledDeg) {
+      this._reanchorHeading(q);
     }
   }
 
@@ -856,7 +1102,6 @@ class RcCarCore {
     else {
       rt.gravity = rt.gravity.map((old, index) => old + GRAVITY_LP_ALPHA * (accel[index] - old));
     }
-    rt.vertical = this._verticalAxis();
     const magnitude = Math.hypot(accel[0], accel[1], accel[2]);
     this._pushMotionSample(nowMs, magnitude, null);
     if (rt.phase === PHASE.CALIBRATING) {
@@ -865,7 +1110,7 @@ class RcCarCore {
       rt.calibAccelVecs.push(accel.slice());
       if (rt.calibAccelVecs.length > MAX_CALIB_SAMPLES) rt.calibAccelVecs.shift();
     } else if (!rt.baseline.gravity) {
-      // 校准结束瞬间尚无 accel 时，在首个非空 accel 补记趴姿重力基线
+      // 校准结束瞬间尚无 accel 时，在首个非空 accel 补记加速度重力基线（降级兜底）
       rt.baseline.gravity = normalize3(accel);
     }
   }
@@ -1018,6 +1263,7 @@ class RcCarCore {
         rt.calibEndMs = nowMs + Math.max(1, this.cfg.calibSec) * 1000;
         rt.calibAccel = [];
         rt.calibAccelVecs = [];
+        rt.calibQuatGravityVecs = [];
         rt.calibGyro = [];
       }
       rt.addonBelowSinceMs = 0;
@@ -1037,6 +1283,7 @@ class RcCarCore {
       rt.calibEndMs = nowMs + Math.max(1, this.cfg.calibSec) * 1000;
       rt.calibAccel = [];
       rt.calibAccelVecs = [];
+      rt.calibQuatGravityVecs = [];
       rt.calibGyro = [];
       this._emitPrompt('calib_start', nowMs);
       this._log('warn', `检测到移动，重新校准（第 ${rt.calibRetries} 次）`, nowMs);
@@ -1060,11 +1307,26 @@ class RcCarCore {
     } else if (rt.gravity) {
       rt.baseline.gravity = normalize3(rt.gravity);
     }
+    if (rt.calibQuatGravityVecs.length) {
+      const meanQuatVec = [
+        mean(rt.calibQuatGravityVecs.map((v) => v[0])),
+        mean(rt.calibQuatGravityVecs.map((v) => v[1])),
+        mean(rt.calibQuatGravityVecs.map((v) => v[2])),
+      ];
+      rt.baseline.quatGravity = normalize3(meanQuatVec);
+    } else if (rt.quatGravity) {
+      rt.baseline.quatGravity = normalize3(rt.quatGravity);
+    }
     if (rt.calibPressure.length) rt.baseline.pressure = mean(rt.calibPressure);
     rt.calibAccel = [];
     rt.calibAccelVecs = [];
+    rt.calibQuatGravityVecs = [];
     rt.calibGyro = [];
     rt.calibPressure = [];
+    if (rt.quat && !rt.headingLowReason) {
+      this._reanchorHeading(rt.quat);
+      rt.headingSamples = [{ ts: nowMs, raw: rt.headingRaw }];
+    }
     rt.posture = POSTURE.PRONE;
     rt.postureBrokenCooldownUntilMs = 0;
     rt.phase = PHASE.STOPPED;
@@ -1408,7 +1670,9 @@ class RcCarCore {
 
   _isPostureBroken() {
     const rt = this.rt;
-    if (!rt.gravity || !rt.baseline.gravity) return false;
+    const hasQuatTilt = !!(rt.quatGravity && rt.baseline.quatGravity);
+    const hasAccelTilt = !!(rt.gravity && rt.baseline.gravity);
+    if (!hasQuatTilt && !hasAccelTilt) return false;
     const tilt = this._tiltDeg();
     if (rt.posture === POSTURE.STANDING) {
       if (rt.phase !== PHASE.STOPPED && rt.phase !== PHASE.TURNING) return false;
@@ -1448,7 +1712,9 @@ class RcCarCore {
     const motion = this._motionStats(nowMs);
     if (motion.moving) command.everMoved = true;
     if (nowMs < command.deadlineMs) return;
-    const offHeading = Math.abs(this._heading() - command.headingRef) > this.cfg.headingTolerance;
+    const evalHeading = this._smoothedHeading(nowMs, command.sinceMs);
+    const offHeading = this._headingConfidence() === 'high'
+      && Math.abs(evalHeading - command.headingRef) > this.cfg.headingTolerance;
     let reason = null;
     if (!motion.moving) reason = command.everMoved ? 'no-move' : 'no-start';
     else if (offHeading) reason = 'off-heading';
@@ -1473,6 +1739,17 @@ class RcCarCore {
       return;
     }
     if (nowMs < command.deadlineMs) return;
+    if (this._headingConfidence() !== 'high') {
+      // 方向置信度低：不电击，也不让点按转向无限卡死在 TURNING
+      if (command.held) {
+        this._beginTurnWindow(nowMs);
+      } else {
+        this._endCommand(nowMs, 'low-confidence');
+        this._enterStopped(nowMs);
+        this._log('info', '方向信号不可靠，跳过本次转向判定', nowMs);
+      }
+      return;
+    }
     const progress = this._commandProgress();
     if (progress >= this.cfg.turnDeg) {
       if (!command.violated) command.status = 'ok';
@@ -1542,11 +1819,23 @@ class RcCarCore {
     rt.pendingCheck = null;
     rt.posture = POSTURE.PRONE;
     rt.gravity = null;
+    rt.quatGravity = null;
+    rt.lastQuatGravity = null;
     rt.baseline.gravity = null;
+    rt.baseline.quatGravity = null;
+    rt.headingAnchorQuat = null;
+    rt.headingAnchorDeg = rt.headingRaw;
+    rt.headingRelDeg = 0;
+    rt.headingSamples = [];
+    rt.lastQuatAtMs = 0;
+    rt.lastCandidateQuat = null;
+    rt.headingStableCount = 0;
+    rt.headingLowReason = rt.magAccuracy != null && rt.magAccuracy < MAG_ACCURACY_MIN_OK ? 'mag' : '';
     rt.phase = PHASE.CALIBRATING;
     rt.calibEndMs = nowMs + Math.max(1, this.cfg.calibSec) * 1000;
     rt.calibAccel = [];
     rt.calibAccelVecs = [];
+    rt.calibQuatGravityVecs = [];
     rt.calibGyro = [];
     rt.calibPressure = [];
     rt.stoppedAtMs = 0;
@@ -1593,6 +1882,8 @@ module.exports = {
   decodeQuat,
   decodeVector,
   yawDeltaDeg,
+  relativeYawZDeg,
+  gravityFromQuat,
   quatMul,
   quatConj,
   rotateVec,

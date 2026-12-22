@@ -1581,3 +1581,347 @@ describe('v1.0.3 传感器断线与快速切换方向修复', () => {
     expect(core.snapshot().stats.violations).toBe(0);
   });
 });
+
+// ---- v1.0.7：世界 Z 轴 Swing-Twist 航向、四元数倾角与低磁精度保护 ----
+
+function eulerZyxQuat(yawDeg, pitchDeg, rollDeg) {
+  const cy = Math.cos((yawDeg * Math.PI) / 360);
+  const sy = Math.sin((yawDeg * Math.PI) / 360);
+  const cp = Math.cos((pitchDeg * Math.PI) / 360);
+  const sp = Math.sin((pitchDeg * Math.PI) / 360);
+  const cr = Math.cos((rollDeg * Math.PI) / 360);
+  const sr = Math.sin((rollDeg * Math.PI) / 360);
+  return {
+    w: cy * cp * cr + sy * sp * sr,
+    x: cy * cp * sr - sy * sp * cr,
+    y: cy * sp * cr + sy * cp * sr,
+    z: sy * cp * cr - cy * sp * sr,
+  };
+}
+
+function quatObjToHex(q, flipSign = false) {
+  const s = flipSign ? -32767 : 32767;
+  return int16Hex([q.w * s, q.x * s, q.y * s, q.z * s]);
+}
+
+describe('v1.0.7 航向漂移修复、四元数倾角与低磁精度禁电', () => {
+  test('直线爬行周期性 roll/pitch 摆动 + 强线性加速度：不累积漂移、不误判 off-heading 或 posture-broken', () => {
+    const { quatMul, quatConj, rotateVec } = require('../games/rc-car/game-core');
+    const mount = eulerZyxQuat(35, 22, -48);
+    const core = new RcCarCore({ params: { calibSec: 2, reactionSec: 3, headingTolerance: 35 } });
+    core.start(0);
+    const baseGravity = rotateVec(quatConj(mount), [0, 0, 9.8]);
+    for (let t = 50; t <= 2000; t += 50) {
+      core.step({
+        nowMs: t,
+        events: [
+          prop('quat', quatObjToHex(mount)),
+          prop('accel', vecHex(baseGravity, ACCEL_SCALE)),
+          prop('gyro', vecHex([0, 0, 0.2], GYRO_SCALE)),
+          prop('mag_accuracy', 3),
+        ],
+      });
+    }
+    expect(core.snapshot().phase).toBe('STOPPED');
+    core.action('press', { cmd: 'forward' }, 2100);
+
+    const runs = [];
+    let nextRefill = 2500;
+    // 连续 10 秒直线爬行：22° roll + 14° pitch 90° 相位差摆动 + 4 m/s² 脚步线性加速度冲击
+    for (let t = 2150; t <= 12150; t += 50) {
+      if (t >= nextRefill) {
+        core.action('press', { cmd: 'forward', seq: 1 }, t);
+        nextRefill = t + 400;
+      }
+      const sec = (t - 2100) / 1000;
+      const roll = 22 * Math.sin(2 * Math.PI * 1.0 * sec);
+      const pitch = 14 * Math.cos(2 * Math.PI * 1.0 * sec);
+      const q = quatMul(eulerZyxQuat(0, pitch, roll), mount);
+      const gBody = rotateVec(quatConj(q), [0, 0, 9.8]);
+      const accelShock = [
+        gBody[0] + 4.5 * Math.sin(2 * Math.PI * 2.0 * sec),
+        gBody[1] + 3.5 * Math.cos(2 * Math.PI * 1.0 * sec),
+        gBody[2] + 4.0 * Math.sin(2 * Math.PI * 2.0 * sec),
+      ];
+      const res = core.step({
+        nowMs: t,
+        events: [
+          prop('quat', quatObjToHex(q)),
+          prop('accel', vecHex(accelShock, ACCEL_SCALE)),
+          prop('gyro', vecHex([25 * Math.cos(sec * 6), 20 * Math.sin(sec * 6), 5], GYRO_SCALE)),
+        ],
+      });
+      runs.push({ ts: t, result: res });
+    }
+    const snap = core.snapshot();
+    expect(snap.stats.violations).toBe(0);
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+    expect(Math.abs(snap.headingDelta)).toBeLessThan(10);
+    expect(snap.headingConfidence).toBe('high');
+  });
+
+  test('四元数符号翻转（q/-q）与连续跨 ±180°：累计转角连续不跳变', () => {
+    const core = calibrated();
+    let flip = false;
+    for (let i = 1; i <= 40; i += 1) {
+      const deg = i * 10; // 连续左转 400°，跨过 +180° 与 +360°
+      flip = !flip;
+      const q = eulerZyxQuat(deg, 0, 0);
+      core.step({
+        nowMs: 3000 + i * 80,
+        events: [
+          prop('quat', quatObjToHex(q, flip)),
+          prop('accel', vecHex([0, 0, 9.8], ACCEL_SCALE)),
+          prop('gyro', vecHex([0, 0, 0.2], GYRO_SCALE)),
+        ],
+      });
+    }
+    expect(core.snapshot().heading).toBeCloseTo(400, 0);
+    expect(core.snapshot().headingConfidence).toBe('high');
+  });
+
+  test('低磁精度（mag_accuracy < 2）：禁止 off-heading 电击，但 no-start 仍生效，恢复后滞回重锚', () => {
+    const core = calibrated({ reactionSec: 3, headingTolerance: 35 });
+    core.action('press', { cmd: 'forward' }, 3500);
+
+    // 1) 强磁干扰下爬行且四元数漂偏 70°：不得触发 off-heading 电击
+    let nextRefill = 3900;
+    const lowMagRuns = [];
+    for (let t = 3550; t <= 7200; t += 50) {
+      if (t >= nextRefill) {
+        core.action('press', { cmd: 'forward', seq: 1 }, t);
+        nextRefill = t + 400;
+      }
+      const drift = Math.min(70, (t - 3500) * 0.03);
+      const sample = crawling(t, { deg: drift });
+      const res = core.step({
+        nowMs: t,
+        events: [...imuEvents(sample), prop('mag_accuracy', 0)],
+      });
+      lowMagRuns.push({ ts: t, result: res });
+    }
+    expect(core.snapshot().headingConfidence).toBe('low');
+    expect(core.snapshot().headingConfidenceReason).toBe('mag');
+    expect(core.snapshot().magAccuracy).toBe(0);
+    expect(effectsOf(lowMagRuns, 'device.shock')).toEqual([]);
+    expect(core.snapshot().stats.violations).toBe(0);
+
+    // 2) 磁精度恢复到 3，连续稳定 6 帧后恢复 high 并刷新 headingRef（不因恢复前累计漂移被电）
+    const recoverRuns = [];
+    for (let t = 7250; t <= 8600; t += 50) {
+      if (t >= nextRefill) {
+        core.action('press', { cmd: 'forward', seq: 1 }, t);
+        nextRefill = t + 400;
+      }
+      const sample = crawling(t, { deg: 70 });
+      const res = core.step({
+        nowMs: t,
+        events: [...imuEvents(sample), prop('mag_accuracy', 3)],
+      });
+      recoverRuns.push({ ts: t, result: res });
+    }
+    expect(core.snapshot().headingConfidence).toBe('high');
+    expect(effectsOf(recoverRuns, 'device.shock')).toEqual([]);
+
+    // 3) 再次进入低磁精度，但完全不动：no-start / no-move 仍正常判违规
+    core.action('release', { cmd: 'forward' }, 8650);
+    stepLoop(core, 8700, 10500, () => still({ deg: 70 }));
+    core.action('press', { cmd: 'forward' }, 10600);
+    const noStartRuns = [];
+    nextRefill = 11000;
+    for (let t = 10650; t <= 13800; t += 50) {
+      if (t >= nextRefill) {
+        core.action('press', { cmd: 'forward', seq: 2 }, t);
+        nextRefill = t + 400;
+      }
+      const res = core.step({
+        nowMs: t,
+        events: [...imuEvents(still({ deg: 70 })), prop('mag_accuracy', 1)],
+      });
+      noStartRuns.push({ ts: t, result: res });
+    }
+    expect(core.snapshot().lastViolation.reason).toBe('no-start');
+    expect(effectsOf(noStartRuns, 'device.shock')).toHaveLength(1);
+  });
+
+  test('单帧异常跳变：冻结航向且不拿坏帧重锚，稳定后恢复', () => {
+    const core = calibrated({ reactionSec: 3 });
+    // 先正常左转 15°
+    stepLoop(core, 3050, 3400, (t) => still({ deg: Math.min(15, (t - 3000) * 0.05) }));
+    expect(core.snapshot().heading).toBeCloseTo(15, 0);
+
+    // 突现一帧 130° 异常跳变 → 冻结在 15°，进入 low/jump
+    core.step({ nowMs: 3450, events: imuEvents(still({ deg: 145 })) });
+    expect(core.snapshot().heading).toBeCloseTo(15, 0);
+    expect(core.snapshot().headingConfidence).toBe('low');
+    expect(core.snapshot().headingConfidenceReason).toBe('jump');
+
+    // 随后回到真实 15° 连续稳定 6 帧 → 恢复 high，航向保持 15°
+    stepLoop(core, 3500, 3900, () => still({ deg: 15 }));
+    expect(core.snapshot().headingConfidence).toBe('high');
+    expect(core.snapshot().heading).toBeCloseTo(15, 0);
+  });
+
+  test('80ms 轮询与静止去重间隔：80ms 下正常转向完成，静止间隔后微动不误判 gap', () => {
+    const core = calibrated({ turnDeg: 20, reactionSec: 3 });
+    // 模拟 1.8s 无变化（宿主去重），随后微动 2° 不触发 gap 冻结
+    core.step({ nowMs: 4900, events: imuEvents(still({ deg: 2 })) });
+    expect(core.snapshot().headingConfidence).toBe('high');
+    expect(core.snapshot().heading).toBeCloseTo(2, 0);
+
+    // 80ms 轮询间隔下点按左转 25° 正常完成
+    core.action('press', { cmd: 'left' }, 5000);
+    core.action('release', { cmd: 'left' }, 5080);
+    for (let t = 5080; t <= 8100; t += 80) {
+      const deg = 2 + Math.min(25, ((t - 5000) / 1600) * 25);
+      core.step({ nowMs: t, events: imuEvents(still({ deg })) });
+    }
+    expect(core.snapshot().stats.completed).toBe(1);
+    expect(core.snapshot().stats.violations).toBe(0);
+  });
+
+  test('前端页面与 i18n：低磁精度时展示警告条与置信状态', () => {
+    const html = fs.readFileSync(path.join(CORE_DIR, 'index.html'), 'utf8');
+    const gameJs = fs.readFileSync(path.join(CORE_DIR, 'game.js'), 'utf8');
+    const i18nJs = fs.readFileSync(path.join(CORE_DIR, 'i18n.js'), 'utf8');
+    expect(html).toContain('id="headingWarn"');
+    expect(html).toContain('id="dtHeadingConf"');
+    expect(i18nJs).toContain('磁场受干扰或未校准，方向偏离判定已暂停');
+
+    const vm = require('vm');
+    const elements = new Map();
+    function makeEl(id) {
+      if (elements.has(id)) return elements.get(id);
+      const classes = new Set();
+      const el = {
+        tagName: 'DIV',
+        disabled: false,
+        textContent: '',
+        innerHTML: '',
+        className: '',
+        style: {},
+        appendChild: () => {},
+        setAttribute: () => {},
+        getAttribute: () => null,
+        closest: () => ({ setAttribute: () => {} }),
+        classList: {
+          add: (c) => classes.add(c),
+          remove: (c) => classes.delete(c),
+          toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)),
+          contains: (c) => classes.has(c),
+        },
+        addEventListener: () => {},
+      };
+      elements.set(id, el);
+      return el;
+    }
+    let snapshotCb = null;
+    const context = {
+      window: {
+        GameRuntimeBridge: {
+          mode: 'host',
+          onSnapshot: (cb) => { snapshotCb = cb; },
+          sendAction: () => Promise.resolve(),
+          start: () => {},
+        },
+        addEventListener: () => {},
+        matchMedia: () => ({ matches: true }),
+      },
+      GameI18n: { t: (zh) => zh, locale: () => 'zh', apply: () => {} },
+      document: {
+        readyState: 'complete',
+        hidden: false,
+        createElement: () => makeEl('dyn-' + Math.random()),
+        createElementNS: () => makeEl('svg-' + Math.random()),
+        querySelector: (sel) => makeEl(sel),
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      Audio: function Audio() { return { addEventListener: () => {}, removeEventListener: () => {}, play: () => Promise.resolve(), pause: () => {} }; },
+      setInterval: () => 1,
+      clearInterval: () => {},
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      Date, Math, Number, String, Object, Array, console,
+    };
+    context.window.document = context.document;
+    vm.runInNewContext(gameJs, context);
+
+    snapshotCb({ active: true }, { running: true, ended: false, paused: false, phase: 'MOVING', posture: 'prone', magAccuracy: 0, headingConfidence: 'low', headingConfidenceReason: 'mag', startedAtMs: 100 });
+    expect(elements.get('#headingWarn').classList.contains('show')).toBe(true);
+    expect(elements.get('#headingWarn').textContent).toContain('磁场受干扰或未校准');
+    expect(elements.get('#dtHeadingConf').textContent).toBe('0/3 · 低');
+
+    snapshotCb({ active: true }, { running: true, ended: false, paused: false, phase: 'MOVING', posture: 'prone', magAccuracy: 3, headingConfidence: 'high', headingConfidenceReason: '', startedAtMs: 100 });
+    expect(elements.get('#headingWarn').classList.contains('show')).toBe(false);
+    expect(elements.get('#dtHeadingConf').textContent).toBe('3/3 · 高');
+  });
+
+  test('单帧 90° pitch 坏帧：不误触发 posture-broken 电击，恢复后姿态正常', () => {
+    const core = calibrated({ reactionSec: 3, standAngleDeg: 55, proneAngleDeg: 25 });
+    // 注入单帧 90° pitch 异常四元数
+    const spike = core.step({ nowMs: 3050, events: tiltedEvents(tiltedSample(90)) });
+    expect(spike.effects.filter((e) => e.type === 'device.shock')).toEqual([]);
+    expect(spike.snapshot.stats.violations).toBe(0);
+    expect(spike.snapshot.tiltDeg).toBeLessThan(10);
+    // 下一帧恢复到 0°
+    const back = stepLoop(core, 3100, 3600, () => still());
+    expect(effectsOf(back, 'device.shock')).toEqual([]);
+    expect(core.snapshot().stats.violations).toBe(0);
+    expect(core.snapshot().headingConfidence).toBe('high');
+  });
+
+  test('低磁精度下点按转向：到期后中性退出回到 STOPPED，不卡死也不电击', () => {
+    const core = calibrated({ turnDeg: 20, reactionSec: 2 });
+    core.step({ nowMs: 3050, events: [...imuEvents(still()), prop('mag_accuracy', 0)] });
+    expect(core.snapshot().headingConfidence).toBe('low');
+
+    core.action('press', { cmd: 'left' }, 3100);
+    core.action('release', { cmd: 'left' }, 3200);
+    expect(core.snapshot().phase).toBe('TURNING');
+
+    const runs = stepLoop(core, 3250, 5300, () => still());
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+    expect(core.snapshot().phase).toBe('STOPPED');
+    expect(core.snapshot().command).toBeNull();
+    expect(core.snapshot().stats.violations).toBe(0);
+    expect(core.snapshot().stats.completed).toBe(0);
+  });
+
+  test('1600ms 稀疏稳定帧：在 IMU 在线窗口内低置信度可正常滞回恢复', () => {
+    const core = calibrated({ reactionSec: 3 });
+    core.step({ nowMs: 3050, events: [...imuEvents(still()), prop('mag_accuracy', 0)] });
+    expect(core.snapshot().headingConfidence).toBe('low');
+
+    // 磁精度恢复后，每 1600ms 送一帧稳定姿态（< IMU_OFFLINE_MS=2000ms），连续 6 帧应恢复 high
+    core.step({ nowMs: 3100, events: [prop('mag_accuracy', 3)] });
+    for (let i = 1; i <= 7; i += 1) {
+      core.step({ nowMs: 3100 + i * 1600, events: imuEvents(still()) });
+    }
+    expect(core.snapshot().sensorOnline).toBe(true);
+    expect(core.snapshot().headingConfidence).toBe('high');
+  });
+
+  test('纯函数边界：relativeYawZDeg 与 gravityFromQuat 在零/翻转/任意安装角下准确', () => {
+    const { relativeYawZDeg, gravityFromQuat, quatMul } = require('../games/rc-car/game-core');
+    expect(relativeYawZDeg(null, eulerZyxQuat(0, 0, 0))).toBeNull();
+    expect(gravityFromQuat(null)).toBeNull();
+
+    const q0 = eulerZyxQuat(20, 30, -40);
+    const qLeft45 = quatMul(eulerZyxQuat(45, 0, 0), q0);
+    const r = relativeYawZDeg(q0, qLeft45);
+    expect(r.deg).toBeCloseTo(45, 2);
+    expect(r.twistNorm).toBeCloseTo(1, 3);
+
+    // 180° 翻转奇点：twistNorm ≈ 0
+    const qFlip = quatMul({ w: 0, x: 1, y: 0, z: 0 }, q0);
+    expect(relativeYawZDeg(q0, qFlip).twistNorm).toBeCloseTo(0, 3);
+
+    // 平放四元数重力向量为 [0, 0, 1]
+    const gFlat = gravityFromQuat({ w: 1, x: 0, y: 0, z: 0 });
+    expect(gFlat[0]).toBeCloseTo(0, 5);
+    expect(gFlat[1]).toBeCloseTo(0, 5);
+    expect(gFlat[2]).toBeCloseTo(1, 5);
+  });
+});

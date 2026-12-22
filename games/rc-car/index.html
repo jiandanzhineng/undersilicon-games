@@ -10,8 +10,8 @@
   "title": "遥控车",
   "description": "A 端发出前进、后退、左右转、立起来、爬下口令，B 端戴 DAN01 照做；不服从时 CUNZHI01 电击，档位逐级加强。",
   "howTo": "1. 映射 DAN01 姿态传感器（必需）\n2. 映射电击设备（必需）\n3. 附加规则开启时再映射提肛压力传感器\n4. 开始后趴姿静止完成校准，A 端按方向键与起趴键指挥，两端均可随时急停",
-  "version": "1.0.6",
-  "releaseNotes": "传感器读数不变时不再误判断开。暂停时立即停止电击，设备断开时结束本局。",
+  "version": "1.0.7",
+  "releaseNotes": "改用世界 Z 轴相对航向与四元数倾角解算，消除爬行/步行晃动漂移误判；磁场受干扰或未校准时自动暂停方向偏离惩罚并提示。",
   "runtime": "host",
   "core": "game-core.js",
   "events": "v2",
@@ -491,6 +491,8 @@ body::after{
 #compass{width:100%;max-width:430px;height:auto;display:block}
 .compass-meta{display:flex;gap:14px 20px;flex-wrap:wrap;justify-content:center;font:11px var(--mono);color:var(--dim);letter-spacing:.08em}
 .compass-meta b{color:var(--text);font-weight:500}
+.heading-warn{display:none;width:100%;margin-top:4px;padding:6px 10px;border:1px solid rgba(255,176,32,.45);background:rgba(255,176,32,.10);font:11px var(--mono);color:var(--amber);text-align:center}
+.heading-warn.show{display:block}
 .ring-base{fill:none;stroke:rgba(45,226,230,.16);stroke-width:1}
 .tick{stroke:rgba(45,226,230,.3);stroke-width:1.2}
 .tick.major{stroke:rgba(45,226,230,.65);stroke-width:2}
@@ -710,6 +712,7 @@ kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25
             <span><span data-en="POSTURE">姿态</span> <b id="postureValue" data-en="Prone">趴姿</b></span>
             <span><span data-en="TILT">倾角</span> <b id="tiltValue">0.0°</b></span>
           </div>
+          <div class="heading-warn" id="headingWarn" role="status"></div>
         </section>
         <section class="panel energy" id="energy" aria-label="动作能量">
           <h3 data-en="MOT">动作</h3>
@@ -769,6 +772,7 @@ kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25
           <span><span data-en="ENERGY">动作能量</span><b id="dtEnergy">--</b></span>
           <span><span data-en="ACCEL STD">加速度标准差</span><b id="dtAccel">--</b></span>
           <span><span data-en="GYRO MEAN">角速度均值</span><b id="dtGyro">--</b></span>
+          <span><span data-en="MAG / HDG">磁精度 / 置信</span><b id="dtHeadingConf">--</b></span>
           <span><span data-en="RAW">原始</span><b id="dtRaw">--</b></span>
         </div>
       </details>
