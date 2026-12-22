@@ -170,3 +170,19 @@ test('a lost host snapshot shows reconnect and disables starting until state ret
   expect(page.els.start.disabled).toBe(true);
   expect(page.els.detail.textContent).toContain('请连接一台 HX01');
 });
+
+test('backgrounding or leaving after session ended does not send duplicate stop', () => {
+  const page = hostPage();
+  page.push({ ...base, phase: 'done', ended: true, running: false, round: 2, cues: 1 }, null);
+  page.document.hidden = true;
+  page.listeners.visibilitychange();
+  page.windowListeners.pagehide();
+  expect(page.actions).toEqual([]);
+
+  const statusEnded = hostPage();
+  statusEnded.push(null, null);
+  statusEnded.document.hidden = true;
+  statusEnded.listeners.visibilitychange();
+  statusEnded.windowListeners.pagehide();
+  expect(statusEnded.actions).toEqual([]);
+});

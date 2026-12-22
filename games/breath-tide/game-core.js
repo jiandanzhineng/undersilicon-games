@@ -5,11 +5,10 @@
 'use strict';
 
 const GAME_ID = 'breath-tide';
-const VERSION = '1.2.1';
+const VERSION = '1.2.2';
 const TITLE = '潮汐呼吸';
 const RECOVER_MS = 3000;
 const REST_MS = 3000;
-const STALE_MS = 1500;
 const ACTIVE_WINDOW_MS = 5000;
 const DEFAULT_BREATH_SECONDS = 12;
 const DEFAULT_PAUSE_SECONDS = 2;
@@ -89,7 +88,8 @@ class BreathTideCore {
   }
 
   ready(nowMs) {
-    return nowMs - this.last < STALE_MS && nowMs - this.active < ACTIVE_WINDOW_MS;
+    if (!this.sensorConnected || !this.sawLiveBreath) return false;
+    return (this.state !== null && this.state > 0) || (nowMs - this.active < ACTIVE_WINDOW_MS);
   }
 
   _breathMs() {
@@ -110,7 +110,10 @@ class BreathTideCore {
     this.skipped = false;
     this.duration = 0;
     this.until = 0;
-    this.last = this.active = -Infinity;
+    this.active = -Infinity;
+    this.sensorConnected = false;
+    this.sawLiveBreath = false;
+    this.roundSawValidBreath = false;
     this.state = null;
     this.initialized = false;
     this.ended = false;
@@ -173,9 +176,10 @@ class BreathTideCore {
     this.paused = false;
     this.pausedAtMs = 0;
     this.pausedRemainingMs = 0;
-    this.last = nowMs;
     this.active = -Infinity;
     this.state = null;
+    this.sawLiveBreath = false;
+    this.roundSawValidBreath = false;
     // 暂停前看到的停顿不再算数：恢复后须重新出现停顿读数才可能提醒
     this.holdQuietSeen = false;
     this.lastUpdateMs = nowMs;
@@ -294,8 +298,8 @@ class BreathTideCore {
       cues: this.cues,
       skipped: !!this.skipped,
       state: this.state,
-      hasSignal: Number.isFinite(this.last),
-      fresh: this.state !== null && now - this.last < STALE_MS,
+      hasSignal: this.sensorConnected && this.state !== null,
+      fresh: this.sensorConnected && this.state !== null,
       ready: this.ready(now),
       remainingMs: Math.round(remainingMs),
       totalRemainingMs: running && !this.paused ? Math.max(0, Math.round(this.totalEndMs - now)) : (running ? Math.max(0, Math.round(this.totalEndMs - this.pausedAtMs)) : 0),
@@ -332,8 +336,11 @@ class BreathTideCore {
     if (ev.role !== 'sensor') return;
     if (ev.type === 'device-event' && ev.name === 'disconnected') {
       if (!this._ownsSensor(ev)) return;
-      this.last = this.active = -Infinity;
+      this.sensorConnected = false;
+      this.active = -Infinity;
       this.state = null;
+      this.sawLiveBreath = false;
+      this.roundSawValidBreath = false;
       if (this.running) this._finish(nowMs, 'lost');
       return;
     }
@@ -372,17 +379,19 @@ class BreathTideCore {
       this._finish(nowMs, 'done');
       return false;
     }
-    if (this.running && nowMs - this.last >= STALE_MS) {
-      this._finish(nowMs, 'lost');
-      return false;
-    }
-    this.last = nowMs;
+    const isSeed = ev.seed === true;
+    this.sensorConnected = true;
     this.state = value;
-    if (value > 0) this.active = nowMs;
+    if (!isSeed && value > 0) {
+      this.sawLiveBreath = true;
+      this.active = nowMs;
+      if (this.phase === 'free') this.roundSawValidBreath = true;
+    }
     if (this.phase === 'hold' && value === 0) this.holdQuietSeen = true;
     if (!this.running) return false;
     this._advance(nowMs);
-    if (this.running && value > 0 && this.phase === 'hold' && this.holdQuietSeen) {
+    if (!isSeed && value > 0 && this.phase === 'free') this.roundSawValidBreath = true;
+    if (this.running && !isSeed && value > 0 && this.phase === 'hold' && this.holdQuietSeen) {
       this.cues += 1;
       this._enter('recover', nowMs, RECOVER_MS);
       this._triggerShock(nowMs);
@@ -393,12 +402,15 @@ class BreathTideCore {
 
   _advance(nowMs) {
     if (!this.running || this.paused) return;
-    if (nowMs - this.last >= STALE_MS) return this._finish(nowMs, 'lost');
     if (nowMs >= this.totalEndMs) return this._finish(nowMs, 'done');
     if (nowMs < this.until) return;
     if (this.phase === 'free') {
-      if (this.skipped || !this.ready(nowMs)) this._enter('rest', nowMs, REST_MS);
-      else {
+      if (this.skipped || !this.roundSawValidBreath) {
+        if (!this.skipped) {
+          this._log('info', '本轮未检测到有效呼吸，已跳过停顿，请检查佩戴或设备', nowMs);
+        }
+        this._enter('rest', nowMs, REST_MS);
+      } else {
         this._enter('hold', nowMs, this._pauseMs());
         this.holdQuietSeen = this.state === 0;
       }
@@ -413,6 +425,7 @@ class BreathTideCore {
   _enter(phase, nowMs, durationMs) {
     this.phase = phase;
     this.skipped = false;
+    if (phase === 'free') this.roundSawValidBreath = false;
     if (phase !== 'hold') this.holdQuietSeen = false;
     this.duration = durationMs;
     this.until = nowMs + durationMs;
@@ -473,7 +486,6 @@ class BreathTideCore {
       candidates.push(this.totalEndMs);
       if (this.isShocking) candidates.push(this.shockUntilMs);
     }
-    if (Number.isFinite(this.last)) candidates.push(this.last + STALE_MS);
     const future = candidates.filter((value) => Number.isFinite(value) && value >= nowMs);
     return future.length ? Math.min(...future) : null;
   }

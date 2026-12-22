@@ -7,8 +7,8 @@ function raw(value, key = 'breath_state') {
   };
 }
 
-function prop(value, name = 'breath_state') {
-  return { type: 'device-property', role: 'sensor', deviceId: 'hx-1', name, value };
+function prop(value, name = 'breath_state', extra = {}) {
+  return { type: 'device-property', role: 'sensor', deviceId: 'hx-1', name, value, ...extra };
 }
 
 function step(core, nowMs, events = []) {
@@ -33,7 +33,7 @@ function reachShock(params) {
 }
 
 test('shock is off by default; enabled default is 12V/800ms and one new breath during hold emits once', () => {
-  expect(VERSION).toBe('1.2.1');
+  expect(VERSION).toBe('1.2.2');
   expect(PARAMS).toEqual(expect.arrayContaining([
     expect.objectContaining({ key: 'breathSeconds', default: 12, min: 3, max: 120 }),
     expect.objectContaining({ key: 'pauseSeconds', default: 2, min: 1, max: 60 }),
@@ -196,17 +196,31 @@ test('an active value carried into hold or repeated keepalive does not trigger; 
   expect(fresh.snapshot.cues).toBe(1);
 });
 
-test('a stale stream or a sensor disconnect ends immediately and stops any active reminder', () => {
-  const stale = armedCore();
-  const lost = step(stale, 1500);
-  expect(lost.snapshot).toMatchObject({ phase: 'lost', ended: true, endReason: 'lost', isShocking: false });
-  expect(lost.effects).toEqual([{ type: 'device.shock-stop', role: 'shock' }]);
+test('sensor disconnect ends immediately and stops any active reminder; silence or long breath stays alive', () => {
+  const longQuiet = armedCore({ breathSeconds: 8, pauseSeconds: 2, totalSeconds: 30 });
+  step(longQuiet, 200, [prop(0)]);
+  const quietAt7s = step(longQuiet, 7000);
+  expect(quietAt7s.snapshot).toMatchObject({
+    phase: 'free', ended: false, hasSignal: true, fresh: true, state: 0,
+  });
+  expect(quietAt7s.effects).toEqual([]);
+
+  const longBreath = armedCore({ breathSeconds: 8, pauseSeconds: 2, totalSeconds: 30 });
+  step(longBreath, 200, [prop(1)]);
+  const breathAt7s = step(longBreath, 7000);
+  expect(breathAt7s.snapshot).toMatchObject({
+    phase: 'free', ended: false, hasSignal: true, fresh: true, ready: true, state: 1,
+  });
+  expect(step(longBreath, 8000).snapshot).toMatchObject({ phase: 'hold', ended: false, state: 1 });
 
   const { core, at } = reachShock();
   const disconnected = step(core, at + 100, [
     { type: 'device-event', role: 'sensor', deviceId: 'hx-1', name: 'disconnected', payload: {} },
   ]);
-  expect(disconnected.snapshot).toMatchObject({ phase: 'lost', ended: true, isShocking: false });
+  expect(disconnected.snapshot).toMatchObject({
+    phase: 'lost', ended: true, endReason: 'lost', isShocking: false,
+    hasSignal: false, fresh: false, ready: false, state: null,
+  });
   expect(disconnected.effects).toEqual([{ type: 'device.shock-stop', role: 'shock' }]);
 });
 
@@ -295,4 +309,61 @@ test('shock disconnect in the same batch is handled before breath, in either ord
     expect(result.effects.filter((e) => e.type === 'device.shock')).toEqual([]);
     expect(core.snapshot()).toMatchObject({ shockUnavailable: true, shockCount: 0 });
   }
+});
+
+test('seed property readings show online status but never arm ready until a live breath arrives', () => {
+  for (const seeded of [0, 1]) {
+    const core = new BreathTideCore();
+    expect(core.start(0).ok).toBe(true);
+    step(core, 100, [prop(seeded, 'breath_state', { seed: true })]);
+    expect(core.snapshot()).toMatchObject({
+      phase: 'idle', hasSignal: true, fresh: true, ready: false, state: seeded,
+    });
+    expect(core.action('start', {}, 200)).toMatchObject({ ok: false, code: 'SIGNAL_NOT_READY' });
+  }
+
+  // 兼容旧宿主：不带 seed 字段的 device-property 呼吸值可直接就绪
+  const legacy = new BreathTideCore();
+  expect(legacy.start(0).ok).toBe(true);
+  step(legacy, 100, [prop(1)]);
+  expect(legacy.snapshot()).toMatchObject({ hasSignal: true, fresh: true, ready: true, state: 1 });
+  expect(legacy.action('start', {}, 6500).ok).toBe(true);
+  expect(legacy.snapshot()).toMatchObject({ phase: 'free', round: 1 });
+});
+
+test('a free round without any new valid breath skips hold into rest without shocking', () => {
+  const core = armedCore({ breathSeconds: 5, pauseSeconds: 2, totalSeconds: 30 });
+  // 开局后仅收到静息或 seed:true，无非 seed 有效呼吸
+  step(core, 500, [prop(0)]);
+  step(core, 2000, [prop(1, 'breath_state', { seed: true })]);
+  const atBoundary = step(core, 5000);
+  expect(atBoundary.snapshot).toMatchObject({ phase: 'rest', ended: false, cues: 0, shockCount: 0 });
+  expect(atBoundary.effects).toEqual([]);
+  expect(atBoundary.logs.some((entry) => entry.message.includes('本轮未检测到有效呼吸'))).toBe(true);
+
+  // 下一轮出现真实呼吸后，可正常进入 hold 并按停顿规则工作
+  step(core, 8000);
+  expect(core.snapshot()).toMatchObject({ phase: 'free', round: 2 });
+  step(core, 9000, [prop(2)]);
+  step(core, 12000, [prop(0)]);
+  expect(step(core, 13000).snapshot).toMatchObject({ phase: 'hold', round: 2, ended: false });
+  const cue = step(core, 13500, [prop(1)]);
+  expect(cue.effects).toEqual([{ type: 'device.shock', role: 'shock', voltage: 12, durationMs: 800 }]);
+});
+
+test('pause and resume keep sensor online while resetting ready and round breath state', () => {
+  const core = armedCore({ breathSeconds: 6, pauseSeconds: 2, totalSeconds: 30 });
+  step(core, 1000, [prop(1)]);
+  expect(core.pause(2000).ok).toBe(true);
+  const resumed = core.resume(4000);
+  expect(resumed.ok).toBe(true);
+  expect(resumed.snapshot).toMatchObject({ paused: false, ready: false, hasSignal: false, fresh: false });
+  // 恢复后无新呼吸读数直到本轮结束：不会误报断连，但因本轮无恢复后有效呼吸跳过 hold
+  const atFreeEnd = step(core, 8000);
+  expect(atFreeEnd.snapshot).toMatchObject({ phase: 'rest', ended: false, shockCount: 0 });
+  // 恢复后若先收到静息，立即恢复顶部在线显示但仍不 ready
+  const core2 = armedCore({ breathSeconds: 6, pauseSeconds: 2, totalSeconds: 30 });
+  core2.pause(1000);
+  core2.resume(3000);
+  expect(step(core2, 3500, [prop(0)]).snapshot).toMatchObject({ hasSignal: true, fresh: true, ready: false, state: 0 });
 });

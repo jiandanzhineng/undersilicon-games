@@ -103,7 +103,7 @@ test('an active sample arriving at the free boundary counts exactly once', () =>
 test('manifest runs in host with one breath sensor and an optional shock role', () => {
   const html = require('fs').readFileSync(require.resolve('../games/breath-tide/index.html'), 'utf8');
   const manifest = JSON.parse(html.match(/id="game-manifest">([\s\S]+?)<\/script>/)[1]);
-  expect(manifest).toMatchObject({ id: 'breath-tide', version: '1.2.1', runtime: 'host', core: 'game-core.js', events: 'v2' });
+  expect(manifest).toMatchObject({ id: 'breath-tide', version: '1.2.2', runtime: 'host', core: 'game-core.js', events: 'v2' });
   expect(manifest.devices).toEqual([
     expect.objectContaining({ id: 'sensor', capabilities: ['breath'], maxDevices: 1, required: true }),
     expect.objectContaining({ id: 'shock', capabilities: ['shock'], maxDevices: 1, required: false }),

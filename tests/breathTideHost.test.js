@@ -11,14 +11,29 @@ function harness() {
     { id: 'hx-1', type: 'HX01', connected: true, data: { breath_state: 1 } },
     { id: 'shock-1', type: 'DIANJI', connected: true, data: { safe: 1, shock: 0, voltage: 0 } },
   ];
-  const calls = [], rawHandlers = [], intervals = [], timers = [];
+  const calls = [], dataHandlers = [], rawHandlers = [], intervals = [], timers = [];
   let now = 0;
   const devices = {
     getDeviceById: id => rows.find(row => row.id === id) || null,
-    onDeviceDataChange() {}, onDeviceRawMessage(handler) { rawHandlers.push(handler); },
+    onDeviceDataChange(handler) { dataHandlers.push(handler); },
+    onDeviceRawMessage(handler) { rawHandlers.push(handler); },
     invokeDeviceCapability(id, capability, action, input) { calls.push({ id, capability, action, input }); },
     stopExecutionDeviceAndWait() { return Promise.resolve(); },
+    emitData(deviceId, changes) {
+      const row = rows.find(item => item.id === deviceId);
+      if (row) {
+        row.data = { ...(row.data || {}) };
+        for (const [key, change] of Object.entries(changes || {})) {
+          row.data[key] = change?.new;
+        }
+      }
+      for (const handler of dataHandlers) handler({ deviceId, changes, nextData: row?.data });
+    },
     emitRaw(deviceId, payload) { for (const handler of rawHandlers) handler({ deviceId, payload }); },
+    setConnected(deviceId, connected) {
+      const row = rows.find(item => item.id === deviceId);
+      if (row) row.connected = connected;
+    },
   };
   const host = new GameHostService({
     devices,
@@ -50,10 +65,17 @@ function driveToBreathInHold(devices, setNow) {
   devices.emitRaw('hx-1', breath({}, 1));
 }
 
+function armHost(host, devices) {
+  expect(host.getStatus().snapshot).toMatchObject({ phase: 'idle', hasSignal: true, fresh: true, ready: false });
+  devices.emitRaw('hx-1', breath({}, 1));
+  expect(host.getStatus().snapshot).toMatchObject({ phase: 'idle', ready: true });
+  return host.action('start', {});
+}
+
 testHost('resolver recognizes breath-tide as a host game with the shock role', () => {
   coreResolver.clearCache();
   const row = coreResolver.listHostGames().find(game => game.id === 'breath-tide');
-  expect(row).toMatchObject({ id: 'breath-tide', version: '1.2.1', runtimeMode: 'host' });
+  expect(row).toMatchObject({ id: 'breath-tide', version: '1.2.2', runtimeMode: 'host' });
   expect(row.devices).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'shock', capabilities: ['shock'] })]));
 });
 
@@ -61,7 +83,7 @@ testHost('host raw HX01 updates trigger one bounded shock and stop it after 800m
   const { host, devices, calls, setNow, timers } = harness();
   host.start({ gameId: 'breath-tide', deviceMap: { sensor: ['hx-1'], shock: ['shock-1'] }, params: { shockEnabled: true } });
   expect(calls).toContainEqual({ id: 'hx-1', capability: 'reporting', action: 'setReportDelay', input: { ms: 200 } });
-  expect(host.action('start', {}).snapshot).toMatchObject({ phase: 'free' });
+  expect(armHost(host, devices).snapshot).toMatchObject({ phase: 'free' });
   driveToBreathInHold(devices, setNow);
   expect(host.getStatus().snapshot).toMatchObject({ phase: 'recover', cues: 1, shockCount: 1, isShocking: true });
   expect(calls.filter(c => c.capability === 'shock' && c.action === 'start')).toEqual([
@@ -78,7 +100,7 @@ testHost('host raw HX01 updates trigger one bounded shock and stop it after 800m
 testHost('the host stop timer fires independently of new sensor events', () => {
   const { host, devices, calls, setNow, timers } = harness();
   host.start({ gameId: 'breath-tide', deviceMap: { sensor: ['hx-1'], shock: ['shock-1'] }, params: { shockEnabled: true } });
-  host.action('start', {});
+  armHost(host, devices);
   driveToBreathInHold(devices, setNow);
   const timer = timers.find(item => item.delay === 800 && !item.cleared);
   expect(timer).toBeTruthy();
@@ -95,7 +117,7 @@ testHost('host passes custom breath, pause and total durations plus 85V to the r
     gameId: 'breath-tide', deviceMap: { sensor: ['hx-1'], shock: ['shock-1'] },
     params: { shockEnabled: true, shockVoltage: 85, shockDurationMs: 800, breathSeconds: 4, pauseSeconds: 2, totalSeconds: 10 },
   });
-  expect(host.action('start', {}).snapshot).toMatchObject({ phase: 'free', durationMs: 4000, totalRemainingMs: 10000 });
+  expect(armHost(host, devices).snapshot).toMatchObject({ phase: 'free', durationMs: 4000, totalRemainingMs: 10000 });
   for (let t = 200; t <= 3800; t += 200) {
     setNow(t);
     devices.emitRaw('hx-1', breath({}, 1));
@@ -119,34 +141,76 @@ testHost('host passes custom breath, pause and total durations plus 85V to the r
 testHost('shock reminders stay off unless explicitly enabled, even when a shock device is mapped', () => {
   const { host, devices, calls, setNow } = harness();
   host.start({ gameId: 'breath-tide', deviceMap: { sensor: ['hx-1'], shock: ['shock-1'] }, params: {} });
-  host.action('start', {});
+  armHost(host, devices);
   driveToBreathInHold(devices, setNow);
   expect(host.getStatus().snapshot).toMatchObject({ phase: 'recover', cues: 1, shockCount: 0, isShocking: false });
   expect(calls.filter(c => c.capability === 'shock')).toEqual([]);
   host.action('stop', {});
 });
 
-testHost('stopping, losing the HX01 stream, or changing params stops active shock output', () => {
-  for (const change of ['stop', 'stale', 'params']) {
+testHost('stopping, sensor disconnect, or changing params stops active shock output', () => {
+  for (const change of ['stop', 'disconnected', 'params']) {
     const { host, devices, calls, setNow } = harness();
     host.start({ gameId: 'breath-tide', deviceMap: { sensor: ['hx-1'], shock: ['shock-1'] }, params: { shockEnabled: true } });
-    host.action('start', {});
+    armHost(host, devices);
     driveToBreathInHold(devices, setNow);
     expect(calls.filter(c => c.capability === 'shock' && c.action === 'start')).toHaveLength(1);
     setNow(12100);
     if (change === 'stop') host.action('stop', {});
     else if (change === 'params') host.setParams({ shockVoltage: 8 });
-    else host.tick(13500);
+    else {
+      devices.setConnected('hx-1', false);
+      host.tick(12100);
+    }
     expect(calls.filter(c => c.capability === 'shock' && c.action === 'stop').length).toBeGreaterThanOrEqual(1);
     expect(host.getStatus().snapshot.isShocking).toBe(false);
     expect(host.getStatus().snapshot.shockCount).toBe(1);
+    if (change === 'disconnected') {
+      expect(host.getStatus().snapshot).toMatchObject({ phase: 'lost', ended: true, endReason: 'lost' });
+    }
   }
+});
+
+testHost('BLE property-only changes without raw updates survive long silence and complete normally', () => {
+  const { host, devices, calls, setNow } = harness();
+  host.start({
+    gameId: 'breath-tide', deviceMap: { sensor: ['hx-1'], shock: ['shock-1'] },
+    params: { shockEnabled: true, breathSeconds: 12, pauseSeconds: 2, totalSeconds: 20 },
+  });
+  // 开局 seed:true 不直接 ready
+  expect(host.getStatus().snapshot).toMatchObject({ phase: 'idle', hasSignal: true, fresh: true, ready: false });
+  setNow(100);
+  devices.emitData('hx-1', { breath_state: { old: 1, new: 0 } });
+  expect(host.getStatus().snapshot.ready).toBe(false);
+  setNow(200);
+  devices.emitData('hx-1', { breath_state: { old: 0, new: 1 } });
+  expect(host.getStatus().snapshot.ready).toBe(true);
+  expect(host.action('start', {}).snapshot).toMatchObject({ phase: 'free', round: 1 });
+
+  // 仅靠属性变化：先吸气 2，超过 5s 无新帧不断连，再转静息 0 超过 5s 也不断连
+  setNow(500);
+  devices.emitData('hx-1', { breath_state: { old: 1, new: 2 } });
+  setNow(6200);
+  host.tick(6200);
+  expect(host.getStatus().snapshot).toMatchObject({ phase: 'free', ended: false, fresh: true, state: 2 });
+  setNow(6300);
+  devices.emitData('hx-1', { breath_state: { old: 2, new: 0 } });
+  setNow(12200);
+  host.tick(12200);
+  expect(host.getStatus().snapshot).toMatchObject({ phase: 'hold', ended: false, fresh: true, state: 0 });
+  setNow(12600);
+  devices.emitData('hx-1', { breath_state: { old: 0, new: 1 } });
+  expect(host.getStatus().snapshot).toMatchObject({ phase: 'recover', cues: 1, shockCount: 1, isShocking: true });
+  expect(calls.filter(c => c.capability === 'shock' && c.action === 'start')).toHaveLength(1);
+  setNow(20200);
+  host.tick(20200);
+  expect(host.getStatus().snapshot).toMatchObject({ phase: 'done', ended: true, endReason: 'done', isShocking: false });
 });
 
 testHost('without a mapped shock role the game still runs as sound and visual only', () => {
   const { host, devices, calls, setNow } = harness();
   host.start({ gameId: 'breath-tide', deviceMap: { sensor: ['hx-1'] }, params: { shockEnabled: true } });
-  host.action('start', {});
+  armHost(host, devices);
   driveToBreathInHold(devices, setNow);
   expect(host.getStatus().snapshot).toMatchObject({ phase: 'recover', cues: 1 });
   expect(calls.filter(c => c.capability === 'shock')).toEqual([]);

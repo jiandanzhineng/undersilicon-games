@@ -57,7 +57,7 @@
     && ['host', 'remote'].includes(window.GameRuntimeBridge.mode)) ? window.GameRuntimeBridge : null;
 
   if (hostBridge) {
-    let lastCues = 0, hadSnapshot = false, shockWasMapped = false;
+    let lastCues = 0, hadSnapshot = false, shockWasMapped = false, sessionEnded = false;
     const send = (name, payload) => {
       try { hostBridge.sendAction(name, payload || {}).catch(() => {}); } catch (_) {}
     };
@@ -66,6 +66,7 @@
       return shockWasMapped;
     };
     function renderHost(status, snapshot) {
+      sessionEnded = Boolean(snapshot?.ended || (status && status.active === false && status.ended === true));
       if (!snapshot) {
         $('phase').textContent = t('连接中断，正在重连…', 'Connection lost. Reconnecting…');
         $('start').disabled = true;
@@ -124,10 +125,10 @@
     $('skip').onclick = () => send('skip', {});
     $('stop').onclick = () => send('stop', { reason: 'user_stop' });
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) send('stop', { reason: 'hidden' });
+      if (document.hidden && !sessionEnded) send('stop', { reason: 'hidden' });
     });
     window.addEventListener('pagehide', () => {
-      send('stop', { reason: 'pagehide' });
+      if (!sessionEnded) send('stop', { reason: 'pagehide' });
     });
     hostBridge.onSnapshot(renderHost);
     hostBridge.start();
