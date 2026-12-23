@@ -14,7 +14,7 @@
 // accel int16×0.00478515625 m/s²，gyro int16×0.0625 °/s，小端十六进制。
 
 const GAME_ID = 'rc-car';
-const VERSION = '1.0.7';
+const VERSION = '1.0.8';
 const TITLE = '遥控车';
 
 const LOG_LIMIT = 20;
@@ -42,6 +42,9 @@ const GRAVITY_LP_ALPHA = 0.2;       // 传感器系加速度低通系数（无 q
 const MAX_MOTION_SAMPLES = 240;     // 约 12 秒 @50ms
 const MAX_CALIB_SAMPLES = 400;
 const MANUAL_SHOCK_COOLDOWN_MS = 1000;
+const PRESSURE_STALL_MS = 10000;         // 压力读数多久几乎不变视为可能没接好
+const PRESSURE_STALL_DELTA_KPA = 0.05;   // 10 秒内变化小于此值视为几乎不变
+const HEALTH_LOG_MIN_INTERVAL_MS = 5000; // 同类传感器健康日志最小间隔
 const QUAT_SCALE = 1 / 32768;
 const ACCEL_SCALE = 0.00478515625;
 const GYRO_SCALE = 0.0625;
@@ -124,6 +127,19 @@ function clamp(value, min, max) {
 function round1(value) {
   const n = Number(value);
   return Number.isFinite(n) ? Math.round(n * 10) / 10 : 0;
+}
+
+function round2(value) {
+  if (value == null) return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  const rounded = Math.round(n * 100) / 100;
+  return rounded === 0 ? 0 : rounded;
+}
+
+function fmtFixed(value, digits = 1) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toFixed(digits) : '--';
 }
 
 function mean(rows) {
@@ -314,7 +330,27 @@ class RcCarCore {
     }
     this._effects.push({ type: 'device.shock-stop', role: 'punish' });
     this._emitPrompt('calib_start', nowMs);
-    this._log('info', '遥控车启动，校准请保持不动', nowMs);
+    const addonLabel = this.cfg.addonMode === 0 ? '无' : (this.cfg.addonMode === 1 ? '提肛' : '寸止');
+    const startVoltage = Math.min(this.cfg.shockVoltage, this.cfg.maxVoltage);
+    this._log(
+      'info',
+      `遥控车启动，校准请保持不动（附加规则 ${addonLabel}，电压 ${startVoltage}-${this.cfg.maxVoltage}V 步进 ${this.cfg.voltageStep}V，反应 ${this.cfg.reactionSec}s）`,
+      nowMs,
+      {
+        event: 'start',
+        addonMode: this.cfg.addonMode,
+        shockVoltage: this.cfg.shockVoltage,
+        voltageStep: this.cfg.voltageStep,
+        maxVoltage: this.cfg.maxVoltage,
+        maxLevel: this._maxLevel(),
+        reactionSec: this.cfg.reactionSec,
+        turnDeg: this.cfg.turnDeg,
+        calibSec: this.cfg.calibSec,
+        durationMin: this.cfg.durationMin,
+        shockDurationMs: this.cfg.shockDurationMs,
+        escalation: !!this.cfg.escalation,
+      },
+    );
     return this._ok(nowMs);
   }
 
@@ -541,6 +577,7 @@ class RcCarCore {
     this._turnLogs = [];
     this._turnPrompt = null;
     this._turnViolated = false;
+    this._turnShock = null;
   }
 
   _ok(nowMs) {
@@ -622,6 +659,15 @@ class RcCarCore {
       pressureDisconnected: false,
       hasPressure: false,
       pressure: null,
+      pressureWatchStartMs: null,
+      pressureWatchMin: null,
+      pressureWatchMax: null,
+      pressureStalled: false,
+      healthLogAtMs: {},
+      healthState: {},
+      healthLastState: {},
+      healthPending: {},
+      confidenceHealth: null,
       quat: null,
       accel: null,
       gyro: null,
@@ -638,6 +684,7 @@ class RcCarCore {
       lastCandidateQuat: null,
       magAccuracy: null,
       headingLowReason: '',
+      headingLowHealthReason: '',
       headingStableCount: 0,
       imuDeviceId: '',
       hasImu: false,
@@ -678,6 +725,23 @@ class RcCarCore {
     rt.pressureLateStartMs = 0;
     rt.pressureLateSamples = [];
     rt.addonNoSensor = this.cfg.addonMode !== 0 && rt.pressureDisconnected && !!rt.calibDoneAtMs;
+    this._resetPressureWatch(nowMs);
+  }
+
+  _resetPressureWatch(nowMs) {
+    const rt = this.rt;
+    rt.pressureWatchStartMs = null;
+    rt.pressureWatchMin = null;
+    rt.pressureWatchMax = null;
+    rt.pressureStalled = false;
+    delete rt.healthPending.pressure;
+    delete rt.healthState.pressure;
+    if (this.cfg.addonMode !== 0 && rt.phase !== PHASE.CALIBRATING
+      && rt.hasPressure && rt.pressure != null && Number.isFinite(nowMs)) {
+      rt.pressureWatchStartMs = nowMs;
+      rt.pressureWatchMin = rt.pressure;
+      rt.pressureWatchMax = rt.pressure;
+    }
   }
 
   // 档位：1..maxLevel。起始电压取 min(shockVoltage, maxVoltage)；增量为 0 时只有 1 档
@@ -774,16 +838,11 @@ class RcCarCore {
     }
   }
 
-  _enterHeadingLow(nowMs, reason) {
+  _enterHeadingLow(nowMs, reason, healthReason) {
     const rt = this.rt;
-    const prev = rt.headingLowReason;
     rt.headingLowReason = reason;
+    rt.headingLowHealthReason = healthReason || reason;
     rt.headingStableCount = 0;
-    if (prev !== reason) {
-      if (reason === 'mag') this._log('warn', '磁场受干扰或未校准，方向偏离判定已暂停', nowMs);
-      else if (reason === 'jump') this._log('warn', '姿态突变，已冻结航向等待稳定', nowMs);
-      else if (reason === 'gap') this._log('warn', '姿态数据间隔过大，等待重新稳定', nowMs);
-    }
   }
 
   _commandProgress() {
@@ -814,11 +873,49 @@ class RcCarCore {
     return vecAngleDeg(rt.gravity, rt.baseline.gravity);
   }
 
-  _log(level, message, atMs) {
-    const entry = { level, message, atMs: Number.isFinite(atMs) ? atMs : this.rt.lastUpdateTs };
+  _log(level, message, atMs, detail) {
+    const base = { level, message, atMs: Number.isFinite(atMs) ? atMs : this.rt.lastUpdateTs };
+    const entry = isPlainObject(detail) ? { ...base, detail } : base;
     this._turnLogs.push(entry);
-    this.rt.logs.unshift(entry);
+    // 快照里的 logs 只保留 level/message/atMs，避免 detail 撑大快照
+    this.rt.logs.unshift(base);
     if (this.rt.logs.length > LOG_LIMIT) this.rt.logs.length = LOG_LIMIT;
+  }
+
+  // 传感器健康日志：只在状态切换时写，同类两次之间至少间隔 5 秒；
+  // 被限频挡住的记入待补，间隔到了且当前状态仍是该待补状态时由 _advance 补写
+  _healthLog(key, level, message, atMs, detail, stateKey = key, stateValue = key) {
+    const rt = this.rt;
+    const at = Number.isFinite(atMs) ? atMs : rt.lastUpdateTs;
+    rt.healthState[stateKey] = stateValue;
+    const last = rt.healthLogAtMs[key];
+    if (last != null && at - last < HEALTH_LOG_MIN_INTERVAL_MS) {
+      rt.healthPending[stateKey] = { key, level, message, detail, state: stateValue };
+      return false;
+    }
+    rt.healthLogAtMs[key] = at;
+    rt.healthLastState[stateKey] = stateValue;
+    delete rt.healthPending[stateKey];
+    this._log(level, message, at, detail);
+    return true;
+  }
+
+  _flushHealthLogs(nowMs) {
+    const rt = this.rt;
+    for (const stateKey of Object.keys(rt.healthPending)) {
+      const item = rt.healthPending[stateKey];
+      const current = rt.healthState[stateKey];
+      if (!item || current !== item.state || rt.healthLastState[stateKey] === item.state) {
+        delete rt.healthPending[stateKey];
+        continue;
+      }
+      const last = rt.healthLogAtMs[item.key];
+      if (last != null && nowMs - last < HEALTH_LOG_MIN_INTERVAL_MS) continue;
+      rt.healthLogAtMs[item.key] = nowMs;
+      rt.healthLastState[stateKey] = item.state;
+      delete rt.healthPending[stateKey];
+      this._log(item.level, item.message, nowMs, item.detail);
+    }
   }
 
   _emitPrompt(key, nowMs) {
@@ -853,6 +950,8 @@ class RcCarCore {
       candidates.push(rt.addonBelowSinceMs + Math.max(0, this.cfg.pelvicGraceSec) * 1000);
     }
     if (rt.hasImu && rt.sensorOnline) candidates.push(rt.lastImuAtMs + IMU_OFFLINE_MS);
+    // 注意：健康日志待补不加唤醒点。按 nextWakeAtMs 调度的宿主每次唤醒都会跑完整判定，
+    // 多一次唤醒会改变判罚节奏；待补日志在下一次自然 step 时补写即可。
     const future = candidates.filter((value) => Number.isFinite(value) && value > nowMs);
     return future.length ? Math.min(...future) : nowMs + 1000;
   }
@@ -909,6 +1008,7 @@ class RcCarCore {
     rt.edgingLatched = false;
     rt.pressureLateStartMs = 0;
     rt.pressureLateSamples = [];
+    this._resetPressureWatch(nowMs);
     if (rt.phase === PHASE.CALIBRATING) {
       rt.calibPressure = [];
     } else if (this.cfg.addonMode !== 0) {
@@ -931,7 +1031,7 @@ class RcCarCore {
     rt.stopCheckAtMs = 0;
     if (wasOnline) {
       this._emitPrompt('sensor_lost', nowMs);
-      this._log('warn', 'IMU 数据中断，暂停判定', nowMs);
+      this._healthLog('imuOffline', 'warn', 'IMU 数据中断，暂停判定', nowMs, undefined, 'imu', 'offline');
     }
   }
 
@@ -1023,7 +1123,8 @@ class RcCarCore {
 
     const inPosture = rt.phase === PHASE.POSTURE;
     if (inPosture || tiltJump) {
-      this._enterHeadingLow(nowMs, 'posture');
+      // headingLowReason 仍用 'posture' 保持原判定状态；健康日志区分倾角突跳与起趴姿态
+      this._enterHeadingLow(nowMs, 'posture', inPosture ? 'posture' : 'tilt-jump');
       return;
     }
 
@@ -1047,14 +1148,12 @@ class RcCarCore {
       if (stepOk) {
         rt.headingStableCount += 1;
         if (rt.headingStableCount >= HEADING_RECOVER_FRAMES) {
-          const prevReason = rt.headingLowReason;
           rt.headingLowReason = '';
+          rt.headingLowHealthReason = '';
           rt.headingStableCount = 0;
           this._reanchorHeading(q);
           this._refreshActiveHeadingRef(nowMs);
           this._pushHeadingSample(nowMs, rt.headingRaw);
-          if (prevReason === 'mag') this._log('info', '磁场信号稳定，方向判定已恢复', nowMs);
-          else if (prevReason === 'jump' || prevReason === 'gap') this._log('info', '航向信号稳定，已恢复方向判定', nowMs);
         }
       } else {
         rt.headingStableCount = 0;
@@ -1144,6 +1243,7 @@ class RcCarCore {
     rt.pressure = value;
     rt.hasPressure = true;
     rt.addonNoSensor = false; // 压力数据到了，附加规则可以从 no-sensor 回到 active
+    this._trackPressureHealth(nowMs, value);
     if (wasDisconnected && this.cfg.addonMode !== 0) {
       this._log('info', '压力传感器已恢复', nowMs);
     }
@@ -1165,6 +1265,89 @@ class RcCarCore {
     }
     if (seed) return;
     // 违规判定统一在 _advance 里推进（同一 tick 也走那里），这里只更新状态
+  }
+
+  // 压力读数健康跟踪：10 秒内变化 < 0.05kPa 视为读数卡死；只记日志，不参与判罚
+  _trackPressureHealth(nowMs, value) {
+    const rt = this.rt;
+    if (this.cfg.addonMode === 0 || !Number.isFinite(nowMs) || this.rt.phase === PHASE.CALIBRATING) return;
+    if (rt.pressureWatchStartMs == null || rt.pressureWatchMin == null || rt.pressureWatchMax == null) {
+      rt.pressureWatchStartMs = nowMs;
+      rt.pressureWatchMin = value;
+      rt.pressureWatchMax = value;
+      return;
+    }
+    const min = Math.min(rt.pressureWatchMin, value);
+    const max = Math.max(rt.pressureWatchMax, value);
+    if (max - min >= PRESSURE_STALL_DELTA_KPA) {
+      if (rt.pressureStalled) {
+        rt.pressureStalled = false;
+        this._healthLog(
+          'pressureResume', 'info', `压力读数恢复变化（${fmtFixed(value, 1)}kPa）`, nowMs,
+          undefined, 'pressure', 'changing',
+        );
+      }
+      rt.pressureWatchStartMs = nowMs;
+      rt.pressureWatchMin = value;
+      rt.pressureWatchMax = value;
+      return;
+    }
+    rt.pressureWatchMin = min;
+    rt.pressureWatchMax = max;
+  }
+
+  _checkPressureHealth(nowMs) {
+    const rt = this.rt;
+    if (rt.phase === PHASE.CALIBRATING) return;
+    if (this.cfg.addonMode === 0 || !rt.hasPressure || rt.pressureStalled) return;
+    if (rt.pressureWatchStartMs == null || rt.pressureWatchMin == null || rt.pressureWatchMax == null) return;
+    if (rt.pressureWatchMax - rt.pressureWatchMin >= PRESSURE_STALL_DELTA_KPA) return;
+    if (nowMs - rt.pressureWatchStartMs < PRESSURE_STALL_MS) return;
+    rt.pressureStalled = true;
+    this._healthLog(
+      'pressureStall',
+      'warn',
+      `压力读数 10 秒未变化（${fmtFixed(rt.pressure, 1)}kPa），可能传感器没接好`,
+      nowMs,
+      undefined,
+      'pressure',
+      'stalled',
+    );
+  }
+
+  // 方向置信度高低切换（含 mag / posture / jump / gap），同类至少间隔 5 秒
+  _checkConfidenceHealth(nowMs) {
+    const rt = this.rt;
+    const confidence = this._headingConfidence();
+    let reason = this._headingConfidenceReason();
+    if (reason === 'posture' && rt.phase !== PHASE.POSTURE && rt.headingLowHealthReason === 'tilt-jump') {
+      reason = 'tilt-jump';
+    }
+    const prev = rt.confidenceHealth;
+    if (prev && prev.confidence === confidence && prev.reason === reason) return;
+    rt.confidenceHealth = { confidence, reason };
+    if (confidence === 'low') {
+      let message = '方向置信度低，方向偏离判定已暂停';
+      if (reason === 'mag') message = '磁场受干扰或未校准，方向偏离判定已暂停';
+      else if (reason === 'jump') message = '姿态突变，已冻结航向等待稳定';
+      else if (reason === 'gap') message = '姿态数据间隔过大，等待重新稳定';
+      else if (reason === 'posture') message = '起趴姿态中，方向偏离判定已暂停';
+      else if (reason === 'tilt-jump') message = '姿态突变，方向判定暂停';
+      this._healthLog(
+        'headingLow', 'warn', message, nowMs,
+        { event: 'heading-confidence', confidence: 'low', reason },
+        'heading', `low:${reason}`,
+      );
+    } else if (prev && prev.confidence === 'low') {
+      const message = prev.reason === 'mag'
+        ? '磁场信号稳定，方向判定已恢复'
+        : '航向信号稳定，已恢复方向判定';
+      this._healthLog(
+        'headingHigh', 'info', message, nowMs,
+        { event: 'heading-confidence', confidence: 'high', reason: prev.reason },
+        'heading', 'high',
+      );
+    }
   }
 
   // 校准后补到的压力样本收满 PRESSURE_BASELINE_MS 才定基线（传感器只在变化时上报也能收口）
@@ -1228,6 +1411,9 @@ class RcCarCore {
       return;
     }
     this._updateSensorOnline(nowMs);
+    this._checkPressureHealth(nowMs);
+    this._checkConfidenceHealth(nowMs);
+    this._flushHealthLogs(nowMs);
     if (rt.phase === PHASE.CALIBRATING) {
       this._checkCalibration(nowMs);
       if (rt.phase === PHASE.CALIBRATING) return;
@@ -1267,7 +1453,7 @@ class RcCarCore {
         rt.calibGyro = [];
       }
       rt.addonBelowSinceMs = 0;
-      this._log('info', 'IMU 数据恢复', nowMs);
+      this._healthLog('imuOnline', 'info', 'IMU 数据恢复', nowMs, undefined, 'imu', 'online');
     }
     rt.sensorOnline = online;
   }
@@ -1331,8 +1517,22 @@ class RcCarCore {
     rt.postureBrokenCooldownUntilMs = 0;
     rt.phase = PHASE.STOPPED;
     this._enterStopped(nowMs);
+    this._resetPressureWatch(nowMs);
     this._emitPrompt('calib_done', nowMs);
-    this._log('info', `校准完成（加速度基线 ${round1(rt.baseline.accelStd)}，角速度基线 ${round1(rt.baseline.gyroMean)}）`, nowMs);
+    this._log(
+      'info',
+      `校准完成（加速度基线 ${round1(rt.baseline.accelStd)}，角速度基线 ${round1(rt.baseline.gyroMean)}）`,
+      nowMs,
+      {
+        event: 'calibration',
+        accelStd: round2(rt.baseline.accelStd),
+        gyroMean: round2(rt.baseline.gyroMean),
+        pressureBaseline: round2(rt.baseline.pressure),
+        hasGravity: !!rt.baseline.gravity,
+        hasQuatGravity: !!rt.baseline.quatGravity,
+        magAccuracy: rt.magAccuracy,
+      },
+    );
     if (this.cfg.addonMode !== 0 && !rt.hasPressure) {
       rt.pressurePending = true;
       rt.sensorWaitUntilMs = nowMs + SENSOR_WAIT_MS;
@@ -1444,25 +1644,149 @@ class RcCarCore {
       }
     }
     this._emitPrompt(options.prompt || 'violation', nowMs);
+    const reasonInfo = this._violationReasonInfo(nowMs, reason);
+    const durationMs = Math.round(clamp(this.cfg.shockDurationMs, 100, 5000));
     if (this._turnViolated) {
-      this._log('warn', `同一时刻多条违规，合并为一次电击（${reason}）`, nowMs);
+      const shock = this._turnShock || { level: rt.level, voltage: this._levelVoltage(), durationMs };
+      const detail = this._violationDetail(reason, reasonInfo, {
+        level: shock.level,
+        voltage: shock.voltage,
+        durationMs: shock.durationMs,
+        escalated: false,
+        merged: true,
+      });
+      this._log('warn', `同一时刻多条违规，合并为一次电击（${reasonInfo.label}）`, nowMs, detail);
       return;
     }
     this._turnViolated = true;
+    const level = rt.level;
     const voltage = this._levelVoltage();
+    const escalate = options.escalate !== false && this.cfg.escalation && rt.level < this._maxLevel();
+    const detail = this._violationDetail(reason, reasonInfo, { level, voltage, durationMs, escalated: escalate });
     rt.stats.shocks += 1;
-    this._effects.push({
-      type: 'device.shock',
-      role: 'punish',
-      voltage,
-      durationMs: Math.round(clamp(this.cfg.shockDurationMs, 100, 5000)),
-    });
-    this._log('warn', `不服从（${reason}），电击 ${voltage}V`, nowMs);
-    if (options.escalate !== false && this.cfg.escalation && rt.level < this._maxLevel()) {
+    this._turnShock = { level, voltage, durationMs };
+    this._effects.push({ type: 'device.shock', role: 'punish', voltage, durationMs });
+    this._log('warn', `不服从（${reasonInfo.message}），电击 ${voltage}V`, nowMs, detail);
+    if (escalate) {
       rt.level += 1;
       this._emitPrompt('level_up', nowMs);
       this._log('info', `升到 ${rt.level} 档`, nowMs);
     }
+  }
+
+  _violationDetail(reason, reasonInfo, overrides = {}) {
+    const rt = this.rt;
+    const detail = {
+      event: 'violation',
+      reason,
+      cmd: rt.command ? rt.command.cmd : null,
+      phase: rt.phase,
+      posture: rt.posture,
+      level: overrides.level != null ? overrides.level : rt.level,
+      voltage: overrides.voltage,
+      durationMs: overrides.durationMs,
+      escalated: !!overrides.escalated,
+    };
+    if (overrides.merged) detail.merged = true;
+    return Object.assign(detail, reasonInfo.extra || {});
+  }
+
+  _violationReasonInfo(nowMs, reason) {
+    const rt = this.rt;
+    const cfg = this.cfg;
+    if (reason === 'pelvic') {
+      const pressure = rt.pressure;
+      const baseline = rt.baseline.pressure;
+      const target = this._pelvicTarget();
+      return {
+        label: '提肛压力不足',
+        message: `提肛压力不足 ${fmtFixed(pressure, 1)}/${fmtFixed(target, 1)}kPa`,
+        extra: {
+          pressure: round2(pressure),
+          baseline: round2(baseline),
+          target: round2(target),
+          graceSec: cfg.pelvicGraceSec,
+          onlyMoving: !!cfg.pelvicOnlyMoving,
+        },
+      };
+    }
+    if (reason === 'edging') {
+      const pressure = rt.pressure;
+      const mid = cfg.edgingMid;
+      const critical = Math.max(cfg.edgingCritical, mid + 0.1);
+      return {
+        label: '寸止压力超临界',
+        message: `寸止压力 ${fmtFixed(pressure, 1)}kPa 达到临界 ${fmtFixed(critical, 1)}kPa`,
+        extra: { pressure: round2(pressure), mid: round2(mid), critical: round2(critical) },
+      };
+    }
+    if (reason === 'no-start' || reason === 'no-move' || reason === 'not-stopped') {
+      const stats = reason === 'not-stopped'
+        ? this._motionStats(nowMs, rt.stoppedAtMs)
+        : this._motionStats(nowMs);
+      const label = reason === 'no-start' ? '未起步' : (reason === 'no-move' ? '未继续移动' : '未停止');
+      const accelLimit = rt.baseline.accelStd + cfg.motionAccelStd;
+      const gyroLimit = rt.baseline.gyroMean + cfg.motionGyroDps;
+      return {
+        label,
+        message: `${label}：加速度波动 ${fmtFixed(stats.accelStd, 2)}/${fmtFixed(accelLimit, 2)}m/s²，角速度 ${fmtFixed(stats.gyroMean, 1)}/${fmtFixed(gyroLimit, 1)}°/s`,
+        extra: {
+          accelStd: round2(stats.accelStd),
+          gyroMean: round2(stats.gyroMean),
+          baselineAccelStd: round2(rt.baseline.accelStd),
+          baselineGyroMean: round2(rt.baseline.gyroMean),
+          accelThreshold: round2(accelLimit),
+          gyroThreshold: round2(gyroLimit),
+          accelDelta: round2(cfg.motionAccelStd),
+          gyroDelta: round2(cfg.motionGyroDps),
+        },
+      };
+    }
+    return this._violationReasonInfoExtra(nowMs, reason);
+  }
+
+  _violationReasonInfoExtra(nowMs, reason) {
+    const rt = this.rt;
+    const cfg = this.cfg;
+    if (reason === 'off-heading') {
+      const command = rt.command;
+      const ref = command ? command.headingRef : this._heading();
+      const evalHeading = command ? this._smoothedHeading(nowMs, command.sinceMs) : this._heading();
+      const delta = evalHeading - ref;
+      const tolerance = cfg.headingTolerance;
+      return {
+        label: '朝向偏离',
+        message: `朝向偏离 ${fmtFixed(Math.abs(delta), 1)}° 超过容差 ${fmtFixed(tolerance, 1)}°`,
+        extra: { headingDelta: round2(delta), tolerance: round2(tolerance), confidence: this._headingConfidence() },
+      };
+    }
+    if (reason === 'turn-timeout') {
+      const progress = this._commandProgress();
+      const target = this._commandTarget();
+      return {
+        label: '转向不足',
+        message: `转向不足 ${fmtFixed(progress, 1)}/${fmtFixed(target, 1)}°`,
+        extra: { progressDeg: round2(progress), targetDeg: round2(target) },
+      };
+    }
+    if (reason === 'posture-timeout' || reason === 'posture-broken') {
+      const tilt = this._tiltDeg();
+      let threshold;
+      if (reason === 'posture-timeout') {
+        threshold = rt.command && rt.command.cmd === 'stand' ? cfg.standAngleDeg : cfg.proneAngleDeg;
+      } else if (rt.posture === POSTURE.STANDING) {
+        threshold = Math.max(cfg.proneAngleDeg + 10, cfg.standAngleDeg - 15);
+      } else {
+        threshold = Math.min(cfg.standAngleDeg - 10, cfg.proneAngleDeg + 20);
+      }
+      const label = reason === 'posture-timeout' ? '起趴超时' : '姿态失守';
+      return {
+        label,
+        message: `${label}，倾角 ${fmtFixed(tilt, 1)}°/判定角 ${fmtFixed(threshold, 1)}°`,
+        extra: { tiltDeg: round2(tilt), thresholdDeg: round2(threshold) },
+      };
+    }
+    return { label: reason, message: reason, extra: {} };
   }
 
   // ---- 内部：指令 ----
@@ -1801,15 +2125,16 @@ class RcCarCore {
     }
     rt.manualShockReadyAtMs = nowMs + MANUAL_SHOCK_COOLDOWN_MS;
     const voltage = this._levelVoltage();
+    const durationMs = Math.round(clamp(this.cfg.shockDurationMs, 100, 5000));
     rt.stats.manualShocks += 1;
     rt.stats.shocks += 1;
     this._effects.push({
       type: 'device.shock',
       role: 'punish',
       voltage,
-      durationMs: Math.round(clamp(this.cfg.shockDurationMs, 100, 5000)),
+      durationMs,
     });
-    this._log('warn', `手动电击 ${voltage}V`, nowMs);
+    this._log('warn', `手动电击 ${voltage}V`, nowMs, { event: 'manual-shock', voltage, durationMs });
   }
 
   // 回到校准阶段：不计违规，当前指令直接丢弃（不计完成）
@@ -1831,7 +2156,9 @@ class RcCarCore {
     rt.lastCandidateQuat = null;
     rt.headingStableCount = 0;
     rt.headingLowReason = rt.magAccuracy != null && rt.magAccuracy < MAG_ACCURACY_MIN_OK ? 'mag' : '';
+    rt.headingLowHealthReason = rt.headingLowReason;
     rt.phase = PHASE.CALIBRATING;
+    this._resetPressureWatch(nowMs);
     rt.calibEndMs = nowMs + Math.max(1, this.cfg.calibSec) * 1000;
     rt.calibAccel = [];
     rt.calibAccelVecs = [];

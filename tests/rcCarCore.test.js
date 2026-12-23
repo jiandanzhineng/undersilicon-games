@@ -1925,3 +1925,392 @@ describe('v1.0.7 航向漂移修复、四元数倾角与低磁精度禁电', () 
     expect(gFlat[2]).toBeCloseTo(1, 5);
   });
 });
+
+// ---- v1.0.8：诊断日志 detail、违规原因与传感器健康提示 ----
+
+describe('v1.0.8 诊断日志与传感器健康', () => {
+  function logsOf(runs) {
+    const out = [];
+    for (const run of runs) out.push(...(run.result.logs || []));
+    return out;
+  }
+
+  function violationLogs(runs) {
+    return logsOf(runs).filter((row) => row.detail && row.detail.event === 'violation');
+  }
+
+  test('开局与校准 info 日志带配置摘要与各项基线 detail', () => {
+    const core = new RcCarCore({
+      params: { addonMode: 1, shockVoltage: 10, voltageStep: 5, maxVoltage: 40, reactionSec: 2, calibSec: 3 },
+    });
+    const started = core.start(0);
+    const startLog = started.logs.find((row) => row.detail && row.detail.event === 'start');
+    expect(startLog).toBeTruthy();
+    expect(startLog.message).toContain('遥控车启动');
+    expect(startLog.message).toContain('附加规则 提肛');
+    expect(startLog.detail).toMatchObject({
+      event: 'start', addonMode: 1, shockVoltage: 10, voltageStep: 5, maxVoltage: 40,
+      maxLevel: 7, reactionSec: 2, turnDeg: 20, calibSec: 3, shockDurationMs: 1000, escalation: true,
+    });
+    let calibLog = null;
+    for (let t = 50; t <= CALIB_END_MS; t += 50) {
+      const res = core.step({
+        nowMs: t,
+        events: [...imuEvents(still({ pressure: 7 })), prop('mag_accuracy', 3)],
+      });
+      const row = res.logs.find((entry) => entry.detail && entry.detail.event === 'calibration');
+      if (row) calibLog = row;
+    }
+    expect(calibLog).toBeTruthy();
+    expect(calibLog.message).toContain('校准完成');
+    expect(calibLog.detail).toMatchObject({
+      event: 'calibration', hasGravity: true, hasQuatGravity: true, magAccuracy: 3,
+    });
+    expect(calibLog.detail.pressureBaseline).toBeCloseTo(7, 1);
+    expect(typeof calibLog.detail.accelStd).toBe('number');
+    expect(typeof calibLog.detail.gyroMean).toBe('number');
+  });
+
+  test('手动电击日志带 manual-shock detail；result.logs 有 detail 而快照 logs 不含 detail', () => {
+    const core = calibrated();
+    const res = core.action('shock', {}, 4000);
+    const shockLog = res.logs.find((row) => row.detail && row.detail.event === 'manual-shock');
+    expect(shockLog).toBeTruthy();
+    expect(shockLog.message).toBe('手动电击 10V');
+    expect(shockLog.detail).toEqual({ event: 'manual-shock', voltage: 10, durationMs: 1000 });
+    const snap = core.snapshot();
+    expect(snap.logs.length).toBeGreaterThan(0);
+    for (const row of snap.logs) {
+      expect(row.detail).toBeUndefined();
+      expect(Object.keys(row).sort()).toEqual(['atMs', 'level', 'message']);
+    }
+  });
+
+  test('pelvic 违规日志带中文原因与判定数值 detail', () => {
+    const core = calibrated({ addonMode: 1, pelvicDelta: 3, pelvicGraceSec: 0.5 }, { pressure: 10 });
+    const runs = stepLoop(core, 3050, 3800, () => still({ pressure: 8 }));
+    const logs = violationLogs(runs);
+    expect(logs).toHaveLength(1);
+    expect(logs[0].message).toBe('不服从（提肛压力不足 8.0/13.0kPa），电击 10V');
+    expect(logs[0].detail).toMatchObject({
+      event: 'violation', reason: 'pelvic', cmd: null, phase: 'STOPPED', posture: 'prone',
+      level: 1, voltage: 10, durationMs: 1000, escalated: true,
+      pressure: 8, baseline: 10, target: 13, graceSec: 0.5, onlyMoving: false,
+    });
+    expect(logs[0].detail.merged).toBeUndefined();
+    for (const row of core.snapshot().logs) expect(row.detail).toBeUndefined();
+  });
+
+  test('edging 违规日志带 pressure/mid/critical，且不升档', () => {
+    const core = calibrated({ addonMode: 2, edgingMid: 8, edgingCritical: 15 }, { pressure: 5 });
+    const runs = stepLoop(core, 3050, 3200, () => still({ pressure: 16 }));
+    const logs = violationLogs(runs);
+    expect(logs).toHaveLength(1);
+    expect(logs[0].message).toBe('不服从（寸止压力 16.0kPa 达到临界 15.0kPa），电击 10V');
+    expect(logs[0].detail).toMatchObject({
+      reason: 'edging', cmd: null, phase: 'STOPPED', level: 1, voltage: 10,
+      durationMs: 1000, escalated: false, pressure: 16, mid: 8, critical: 15,
+    });
+  });
+
+  test('no-start 违规日志带加速度/角速度实测值、基线与阈值', () => {
+    const core = calibrated();
+    core.action('press', { cmd: 'forward' }, 3500);
+    const runs = stepLoop(core, 3550, 6700, () => still(), { refill: { cmd: 'forward', nextAt: 3900 } });
+    const logs = violationLogs(runs);
+    expect(logs).toHaveLength(1);
+    expect(logs[0].message).toContain('不服从（未起步：加速度波动');
+    expect(logs[0].message).toContain('电击 10V');
+    expect(logs[0].detail).toMatchObject({
+      reason: 'no-start', cmd: 'forward', phase: 'MOVING', posture: 'prone',
+      level: 1, voltage: 10, durationMs: 1000, escalated: true,
+      accelThreshold: 0.15, gyroThreshold: 20.19, accelDelta: 0.15, gyroDelta: 20,
+    });
+    for (const key of ['accelStd', 'gyroMean', 'baselineAccelStd', 'baselineGyroMean']) {
+      expect(typeof logs[0].detail[key]).toBe('number');
+    }
+  });
+
+  test('no-move 违规日志带动作统计 detail', () => {
+    const core = calibrated({ reactionSec: 1 });
+    core.action('press', { cmd: 'forward' }, 3500);
+    stepLoop(core, 3550, 4600, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
+    expect(core.snapshot().stats.violations).toBe(0);
+    const runs = stepLoop(core, 4650, 7600, () => still(), { refill: { cmd: 'forward', nextAt: 4650 } });
+    const logs = violationLogs(runs);
+    expect(logs.length).toBeGreaterThanOrEqual(1);
+    expect(logs[0].message).toContain('未继续移动');
+    expect(logs[0].detail).toMatchObject({
+      reason: 'no-move', cmd: 'forward', phase: 'MOVING', level: 1, voltage: 10,
+      durationMs: 1000, escalated: true, accelThreshold: 0.15, gyroThreshold: 20.19,
+      accelDelta: 0.15, gyroDelta: 20,
+    });
+  });
+
+  test('not-stopped 违规日志带动作统计 detail', () => {
+    const core = calibrated({ stopGraceSec: 1.5 });
+    core.action('press', { cmd: 'forward' }, 3500);
+    stepLoop(core, 3550, 6000, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
+    core.action('release', { cmd: 'forward' }, 6050);
+    const runs = stepLoop(core, 6100, 8200, (t) => crawling(t));
+    const logs = violationLogs(runs);
+    expect(logs).toHaveLength(1);
+    expect(logs[0].message).toContain('未停止');
+    expect(logs[0].detail).toMatchObject({
+      reason: 'not-stopped', cmd: null, phase: 'STOPPED', posture: 'prone',
+      level: 1, voltage: 10, durationMs: 1000, escalated: true, accelThreshold: 0.15,
+      gyroThreshold: 20.19, accelDelta: 0.15, gyroDelta: 20,
+    });
+    for (const key of ['accelStd', 'gyroMean', 'baselineAccelStd', 'baselineGyroMean']) {
+      expect(typeof logs[0].detail[key]).toBe('number');
+    }
+  });
+
+  test('off-heading 违规日志带航向偏差、容差与方向置信度', () => {
+    const core = calibrated();
+    core.action('press', { cmd: 'forward' }, 3500);
+    stepLoop(core, 3550, 6500, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
+    expect(core.snapshot().stats.violations).toBe(0);
+    const runs = stepLoop(core, 6550, 8600, (t) => crawling(t, { deg: (t - 6500) * 0.03 }), {
+      refill: { cmd: 'forward', nextAt: 6900 },
+    });
+    const logs = violationLogs(runs);
+    expect(logs).toHaveLength(1);
+    expect(logs[0].message).toContain('朝向偏离');
+    expect(logs[0].message).toContain('超过容差 35.0°');
+    expect(logs[0].detail).toMatchObject({
+      reason: 'off-heading', cmd: 'forward', phase: 'MOVING', level: 1, voltage: 10,
+      durationMs: 1000, escalated: true, tolerance: 35, confidence: 'high',
+    });
+    expect(Math.abs(logs[0].detail.headingDelta)).toBeGreaterThan(35);
+  });
+
+  test('turn-timeout 违规日志带已转角度与要求角度', () => {
+    const core = calibrated();
+    core.action('press', { cmd: 'right' }, 3500);
+    core.action('release', { cmd: 'right' }, 3900);
+    const runs = stepLoop(core, 3950, 6600, () => still());
+    const logs = violationLogs(runs);
+    expect(logs).toHaveLength(1);
+    expect(logs[0].message).toBe('不服从（转向不足 0.0/20.0°），电击 10V');
+    expect(logs[0].detail).toMatchObject({
+      reason: 'turn-timeout', cmd: 'right', phase: 'TURNING', level: 1, voltage: 10,
+      durationMs: 1000, escalated: true, progressDeg: 0, targetDeg: 20,
+    });
+  });
+
+  test('posture-timeout 与 posture-broken 日志带当前倾角与判定角', () => {
+    const timeoutCore = calibrated({ postureSec: 2 });
+    timeoutCore.action('press', { cmd: 'stand' }, 3500);
+    const timeoutRuns = stepTilted(timeoutCore, 3550, 5700, () => tiltedSample(5));
+    const timeoutLogs = violationLogs(timeoutRuns);
+    expect(timeoutLogs).toHaveLength(1);
+    expect(timeoutLogs[0].message).toContain('起趴超时');
+    expect(timeoutLogs[0].detail).toMatchObject({
+      reason: 'posture-timeout', cmd: 'stand', phase: 'POSTURE', posture: 'prone',
+      level: 1, voltage: 10, durationMs: 1000, escalated: true, thresholdDeg: 55,
+    });
+    expect(timeoutLogs[0].detail.tiltDeg).toBeCloseTo(5, 1);
+
+    const brokenCore = calibrated({ reactionSec: 3 });
+    const brokenRuns = stepTilted(brokenCore, 3500, 3600, () => tiltedSample(52));
+    const brokenLogs = violationLogs(brokenRuns);
+    expect(brokenLogs).toHaveLength(1);
+    expect(brokenLogs[0].message).toContain('姿态失守');
+    expect(brokenLogs[0].detail).toMatchObject({
+      reason: 'posture-broken', cmd: null, phase: 'STOPPED', posture: 'prone',
+      level: 1, voltage: 10, durationMs: 1000, escalated: true, thresholdDeg: 45,
+    });
+    expect(brokenLogs[0].detail.tiltDeg).toBeGreaterThan(45);
+  });
+
+  test('同一回合多条违规合并：被合并条目带 detail 与 merged:true，只电一次', () => {
+    const core = calibrated(
+      { addonMode: 1, pelvicDelta: 3, pelvicGraceSec: 0.5, pelvicOnlyMoving: true, reactionSec: 3 },
+      { pressure: 10 },
+    );
+    core.action('press', { cmd: 'forward' }, 3500);
+    // 3550 起压力低于目标并处于 MOVING；倾角缓慢抬到 40°（不触发 posture-broken）
+    stepTilted(core, 3550, 4000, (t) => tiltedSample((t - 3500) * 0.08, 0, { pressure: 8 }));
+    expect(core.snapshot().stats.violations).toBe(0);
+    // 4050：宽限到期判 pelvic，同一步倾角 50° > 45° 判 posture-broken → 合并
+    const merged = core.step({
+      nowMs: 4050,
+      events: tiltedEvents(tiltedSample(50, 0, { pressure: 8 })),
+    });
+    const logs = merged.logs.filter((row) => row.detail && row.detail.event === 'violation');
+    expect(logs).toHaveLength(2);
+    expect(logs[0].detail).toMatchObject({ reason: 'pelvic', voltage: 10, level: 1, escalated: true });
+    expect(logs[0].detail.merged).toBeUndefined();
+    expect(logs[1].detail).toMatchObject({
+      reason: 'posture-broken', voltage: 10, level: 1, escalated: false, merged: true,
+    });
+    expect(logs[1].message).toContain('合并为一次电击');
+    expect(merged.effects.filter((e) => e.type === 'device.shock')).toHaveLength(1);
+  });
+
+  test('附加规则开启时压力 10 秒几乎不变只 warn 一次，恢复变化后 info 一次', () => {
+    const core = calibrated({ addonMode: 2, edgingMid: 8, edgingCritical: 15 }, { pressure: 5 });
+    const runs = stepLoop(core, 3050, 20000, () => still({ pressure: 5 }));
+    const stallLogs = logsOf(runs).filter(
+      (row) => row.level === 'warn' && row.message.includes('压力读数 10 秒未变化'),
+    );
+    expect(stallLogs).toHaveLength(1);
+    expect(stallLogs[0].message).toBe('压力读数 10 秒未变化（5.0kPa），可能传感器没接好');
+    expect(core.snapshot().stats.violations).toBe(0);
+
+    const recoverRes = core.step({ nowMs: 20050, events: imuEvents(still({ pressure: 6 })) });
+    const recoverLogs = recoverRes.logs.filter(
+      (row) => row.level === 'info' && row.message.includes('压力读数恢复变化'),
+    );
+    expect(recoverLogs).toHaveLength(1);
+    expect(recoverLogs[0].message).toBe('压力读数恢复变化（6.0kPa）');
+    expect(core.snapshot().stats.violations).toBe(0);
+  });
+
+  test('IMU 离线/恢复健康日志只在状态切换时写，同类两次至少间隔 5 秒', () => {
+    const core = calibrated();
+    const logs = [];
+    const run = (from, to, sampleAt) => {
+      const runs = stepLoop(core, from, to, sampleAt);
+      logs.push(...logsOf(runs));
+    };
+    run(3050, 5050, null); // 5050 首次离线 → warn
+    run(5100, 5150, () => still()); // 5100 恢复 → info
+    run(5200, 7200, null); // 7200 再次离线（距上次 2.1s）被 5s 限频
+    run(7250, 7300, () => still()); // 7250 再次恢复，被 5s 限频
+    run(7350, 10100, () => still());
+    run(10150, 12150, null); // 12150 离线（距首次 >5s）→ warn
+    run(12200, 12200, () => still()); // 12200 恢复（距首次 >5s）→ info
+
+    const offline = logs.filter((row) => row.message === 'IMU 数据中断，暂停判定');
+    const online = logs.filter((row) => row.message === 'IMU 数据恢复');
+    expect(offline).toHaveLength(2);
+    expect(online).toHaveLength(2);
+    expect(offline.map((row) => row.atMs)).toEqual([5050, 12150]);
+    expect(online.map((row) => row.atMs)).toEqual([5100, 12200]);
+  });
+
+  test('方向置信度高低切换日志带原因 detail（mag）', () => {
+    const core = calibrated();
+    const low = core.step({
+      nowMs: 3100,
+      events: [...imuEvents(still()), prop('mag_accuracy', 0)],
+    });
+    const lowLog = low.logs.find((row) => row.detail && row.detail.event === 'heading-confidence');
+    expect(lowLog).toBeTruthy();
+    expect(lowLog.level).toBe('warn');
+    expect(lowLog.message).toContain('磁场受干扰');
+    expect(lowLog.detail).toEqual({ event: 'heading-confidence', confidence: 'low', reason: 'mag' });
+
+    core.step({ nowMs: 3150, events: [prop('mag_accuracy', 3)] });
+    let highLog = null;
+    for (let i = 1; i <= 8; i += 1) {
+      const res = core.step({ nowMs: 3150 + i * 50, events: imuEvents(still()) });
+      const found = res.logs.find(
+        (row) => row.detail && row.detail.event === 'heading-confidence' && row.detail.confidence === 'high',
+      );
+      if (found) highLog = found;
+    }
+    expect(highLog).toBeTruthy();
+    expect(highLog.level).toBe('info');
+    expect(highLog.message).toContain('磁场信号稳定');
+    expect(highLog.detail).toEqual({ event: 'heading-confidence', confidence: 'high', reason: 'mag' });
+  });
+
+  test('起趴姿态方向置信度低/恢复日志带 posture 原因', () => {
+    const core = calibrated({ postureSec: 4 });
+    core.action('press', { cmd: 'stand' }, 3500);
+    const lowRuns = stepTilted(core, 3550, 3550, () => tiltedSample(5));
+    const lowLog = logsOf(lowRuns).find((row) => row.detail && row.detail.event === 'heading-confidence');
+    expect(lowLog).toBeTruthy();
+    expect(lowLog.level).toBe('warn');
+    expect(lowLog.message).toContain('起趴姿态');
+    expect(lowLog.detail).toEqual({ event: 'heading-confidence', confidence: 'low', reason: 'posture' });
+
+    // 1800ms 内站直到 70°，姿态完成后连续稳定帧让置信度恢复
+    const standRuns = stepTilted(core, 3600, 5600, (t) => {
+      const progress = Math.min(1, (t - 3500) / 1800);
+      return tiltedSample(70 * progress, 0, { gyro: progress < 1 ? [25, 0, 0] : [0, 0, 0.2] });
+    });
+    const highLog = logsOf(standRuns).find(
+      (row) => row.detail && row.detail.event === 'heading-confidence' && row.detail.confidence === 'high',
+    );
+    expect(highLog).toBeTruthy();
+    expect(highLog.level).toBe('info');
+    expect(highLog.message).toContain('已恢复方向判定');
+    expect(highLog.detail).toEqual({ event: 'heading-confidence', confidence: 'high', reason: 'posture' });
+  });
+
+  test('非 POSTURE 阶段倾角突跳健康日志记为 tilt-jump，判定状态仍保持 posture', () => {
+    const core = calibrated();
+    const runs = stepTilted(core, 3500, 3500, () => tiltedSample(52));
+    const log = logsOf(runs).find((row) => row.detail && row.detail.event === 'heading-confidence');
+    expect(log).toBeTruthy();
+    expect(log.level).toBe('warn');
+    expect(log.message).toBe('姿态突变，方向判定暂停');
+    expect(log.message).not.toContain('起趴姿态');
+    expect(log.detail).toEqual({ event: 'heading-confidence', confidence: 'low', reason: 'tilt-jump' });
+    expect(core.rt.headingLowReason).toBe('posture');
+  });
+
+  test('健康日志被 5 秒限频挡住后，间隔到了且状态未变会补写一条', () => {
+    const core = calibrated();
+    const logs = [];
+    const run = (from, to, sampleAt) => {
+      const runs = stepLoop(core, from, to, sampleAt);
+      logs.push(...logsOf(runs));
+    };
+    run(3050, 5050, null); // 5050 首次离线 → warn
+    run(5100, 5150, () => still()); // 5100 恢复 → info，最后 IMU 数据在 5150
+    run(5200, 10100, null); // 7200 再次离线被限频，保持离线到 10050 后补写
+    const offline = logs.filter((row) => row.message === 'IMU 数据中断，暂停判定');
+    const online = logs.filter((row) => row.message === 'IMU 数据恢复');
+    expect(offline.map((row) => row.atMs)).toEqual([5050, 10050]);
+    expect(online.map((row) => row.atMs)).toEqual([5100]);
+  });
+
+  test('健康日志待补不新增唤醒点（避免改变按 nextWakeAtMs 调度的判罚节奏），下次 step 补写', () => {
+    const core = calibrated();
+    stepLoop(core, 3050, 5050, null); // 5050 首次离线
+    stepLoop(core, 5100, 5150, () => still()); // 5100 恢复
+    const offlineAgain = core.step({ nowMs: 7200, events: [] }); // 再次离线被限频
+    expect(offlineAgain.nextWakeAtMs).not.toBe(10050);
+    const later = core.step({ nowMs: 10100, events: [] });
+    expect(later.logs.map((row) => row.message)).toContain('IMU 数据中断，暂停判定');
+  });
+
+  test('健康日志待补状态在间隔到来前已变回去则不补写', () => {
+    const core = calibrated();
+    const logs = [];
+    const run = (from, to, sampleAt) => {
+      const runs = stepLoop(core, from, to, sampleAt);
+      logs.push(...logsOf(runs));
+    };
+    run(3050, 5050, null); // 5050 首次离线 → warn
+    run(5100, 5150, () => still()); // 5100 恢复 → info
+    run(5200, 7200, null); // 7200 再次离线被限频
+    run(7250, 11000, () => still()); // 7250 恢复：待补状态变回在线，到 10050 不补离线
+    const offline = logs.filter((row) => row.message === 'IMU 数据中断，暂停判定');
+    const online = logs.filter((row) => row.message === 'IMU 数据恢复');
+    expect(offline.map((row) => row.atMs)).toEqual([5050]);
+    expect(online.map((row) => row.atMs)).toEqual([5100]);
+  });
+
+  test('校准阶段不检查压力读数卡死，校准完成后重新计时', () => {
+    const core = new RcCarCore({ params: { addonMode: 2, calibSec: 10, edgingMid: 8, edgingCritical: 15 } });
+    core.start(0);
+    const calibLogs = [];
+    for (let t = 50; t <= 10000; t += 50) {
+      const res = core.step({ nowMs: t, events: imuEvents(still({ pressure: 5 })) });
+      calibLogs.push(...(res.logs || []));
+    }
+    expect(core.snapshot().phase).toBe('STOPPED');
+    expect(calibLogs.some((row) => row.message.includes('压力读数 10 秒未变化'))).toBe(false);
+
+    const beforeDue = stepLoop(core, 10050, 19950, () => still({ pressure: 5 }));
+    expect(logsOf(beforeDue).some((row) => row.message.includes('压力读数 10 秒未变化'))).toBe(false);
+    const due = core.step({ nowMs: 20000, events: imuEvents(still({ pressure: 5 })) });
+    expect(due.logs.some((row) => row.message.includes('压力读数 10 秒未变化'))).toBe(true);
+  });
+});
