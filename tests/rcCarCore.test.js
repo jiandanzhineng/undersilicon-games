@@ -2314,3 +2314,222 @@ describe('v1.0.8 诊断日志与传感器健康', () => {
     expect(due.logs.some((row) => row.message.includes('压力读数 10 秒未变化'))).toBe(true);
   });
 });
+
+// ---- v1.0.9：调试期判定通过 / 指令生命周期 / 状态摘要日志 ----
+
+describe('v1.0.9 判定通过与状态日志', () => {
+  function logsOf(runs) {
+    const out = [];
+    for (const run of runs) out.push(...(run.result.logs || []));
+    return out;
+  }
+
+  function detailLogs(runs, event, extra = {}) {
+    return logsOf(runs).filter((row) => row.detail && row.detail.event === event
+      && Object.keys(extra).every((key) => row.detail[key] === extra[key]));
+  }
+
+  test('judge-pass(motion)：动作判定通过带实测值与阈值，2 秒限频且下一条带 skipped', () => {
+    const core = calibrated({ reactionSec: 3 });
+    core.action('press', { cmd: 'forward' }, 3500);
+    const runs = stepLoop(core, 3550, 9600, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
+    const logs = detailLogs(runs, 'judge-pass', { check: 'motion' });
+    // 6500/7500/8500/9500 四次通过：7500 与 9500 被 2 秒限频，8500 带 skipped:1
+    expect(logs.map((row) => row.atMs)).toEqual([6500, 8500]);
+    expect(logs[0].level).toBe('info');
+    expect(logs[0].detail).toMatchObject({
+      event: 'judge-pass', check: 'motion', cmd: 'forward', confidence: 'high',
+      accelDelta: 0.15, gyroDelta: 20, tolerance: 35,
+    });
+    for (const key of ['accelStd', 'gyroMean', 'baselineAccelStd', 'baselineGyroMean',
+      'accelThreshold', 'gyroThreshold', 'headingDelta']) {
+      expect(typeof logs[0].detail[key]).toBe('number');
+    }
+    expect(logs[0].detail.skipped).toBeUndefined();
+    expect(logs[1].detail.skipped).toBe(1);
+  });
+
+  test('judge-pass(turn)：转向窗口达标带已转角度与要求角度', () => {
+    const core = calibrated({ reactionSec: 2 });
+    core.action('press', { cmd: 'left' }, 3500);
+    core.action('release', { cmd: 'left' }, 3900);
+    const runs = stepLoop(core, 3950, 5700, (t) => still({ deg: Math.min(40, (t - 3500) * 0.02) }));
+    const logs = detailLogs(runs, 'judge-pass', { check: 'turn' });
+    expect(logs).toHaveLength(1);
+    expect(logs[0].atMs).toBe(5500);
+    expect(logs[0].level).toBe('info');
+    expect(logs[0].detail).toMatchObject({
+      event: 'judge-pass', check: 'turn', cmd: 'left', targetDeg: 20,
+    });
+    expect(logs[0].detail.progressDeg).toBeGreaterThanOrEqual(20);
+    const endLogs = detailLogs(runs, 'command', { action: 'end', cmd: 'left', reason: 'complete' });
+    expect(endLogs).toHaveLength(1);
+  });
+
+  test('judge-pass(posture)：起趴达标带倾角与判定角', () => {
+    const core = calibrated({ postureSec: 4 });
+    core.action('press', { cmd: 'stand' }, 3500);
+    const runs = stepTilted(core, 3550, 4700, (t) => tiltedSample(Math.min(60, (t - 3500) * 0.06)));
+    const logs = detailLogs(runs, 'judge-pass', { check: 'posture' });
+    expect(logs).toHaveLength(1);
+    expect(logs[0].level).toBe('info');
+    expect(logs[0].detail).toMatchObject({
+      event: 'judge-pass', check: 'posture', cmd: 'stand', thresholdDeg: 55,
+    });
+    expect(logs[0].detail.tiltDeg).toBeGreaterThanOrEqual(55);
+    expect(core.snapshot().posture).toBe('standing');
+    expect(detailLogs(runs, 'command', { action: 'end', cmd: 'stand', reason: 'complete' })).toHaveLength(1);
+  });
+
+  test('judge-pass(stop)：停止检查通过带动作统计，指令完成写 command end', () => {
+    const core = calibrated({ reactionSec: 1 });
+    core.action('press', { cmd: 'forward' }, 3500);
+    stepLoop(core, 3550, 4700, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
+    core.action('release', { cmd: 'forward' }, 4700);
+    const runs = stepLoop(core, 4750, 6300, () => still());
+    const logs = detailLogs(runs, 'judge-pass', { check: 'stop' });
+    expect(logs).toHaveLength(1);
+    expect(logs[0].atMs).toBe(6200);
+    expect(logs[0].detail).toMatchObject({
+      event: 'judge-pass', check: 'stop', cmd: 'forward',
+      accelDelta: 0.15, gyroDelta: 20,
+    });
+    for (const key of ['accelStd', 'gyroMean', 'baselineAccelStd', 'baselineGyroMean',
+      'accelThreshold', 'gyroThreshold']) {
+      expect(typeof logs[0].detail[key]).toBe('number');
+    }
+    const endLogs = detailLogs(runs, 'command', { action: 'end', cmd: 'forward', reason: 'complete' });
+    expect(endLogs).toHaveLength(1);
+  });
+
+  test('command 日志：开始/replaced/release/keepalive/timeout 都写 info 并带 detail', () => {
+    const core = calibrated({ reactionSec: 2 });
+    const started = core.action('press', { cmd: 'forward' }, 3500);
+    const startLog = started.logs.find((row) => row.detail && row.detail.event === 'command'
+      && row.detail.action === 'start');
+    expect(startLog.level).toBe('info');
+    expect(startLog.message).toBe('指令：前进');
+    expect(startLog.detail).toMatchObject({
+      event: 'command', action: 'start', cmd: 'forward', phase: 'MOVING',
+      posture: 'prone', level: 1, held: true, windowMs: 2000, deadlineMs: 5500,
+    });
+    const released = core.action('release', { cmd: 'forward' }, 3800);
+    expect(released.logs.find((row) => row.detail && row.detail.action === 'end').detail)
+      .toMatchObject({ event: 'command', action: 'end', cmd: 'forward', reason: 'release', outcome: 'unjudged' });
+    core.action('press', { cmd: 'left' }, 3900);
+    const replaced = core.action('press', { cmd: 'forward' }, 4000);
+    expect(replaced.logs.find((row) => row.detail && row.detail.action === 'end').detail)
+      .toMatchObject({ event: 'command', action: 'end', cmd: 'left', reason: 'replaced' });
+    const runs = stepLoop(core, 4050, 5250, () => still());
+    const keepalive = detailLogs(runs, 'command', { action: 'end', cmd: 'forward', reason: 'keepalive' });
+    expect(keepalive).toHaveLength(1);
+    expect(keepalive[0].detail).toMatchObject({ outcome: 'unjudged', violated: false, judged: false });
+
+    const timeoutCore = calibrated({ reactionSec: 1 });
+    timeoutCore.action('press', { cmd: 'right' }, 3500);
+    timeoutCore.action('release', { cmd: 'right' }, 3700);
+    const timeoutRuns = stepLoop(timeoutCore, 3750, 4600, () => still());
+    const timeout = detailLogs(timeoutRuns, 'command', { action: 'end', cmd: 'right', reason: 'timeout' });
+    expect(timeout).toHaveLength(1);
+    expect(timeout[0].detail).toMatchObject({ violated: true });
+  });
+
+  test('command 忽略日志：校准中/姿态不符写 info，同类 2 秒限一次并带 skipped', () => {
+    const core = new RcCarCore({ params: { calibSec: 5 } });
+    core.start(0);
+    const first = core.action('press', { cmd: 'forward' }, 500);
+    expect(first.logs).toHaveLength(1);
+    expect(first.logs[0]).toMatchObject({ level: 'info', message: '校准中，忽略方向指令' });
+    expect(first.logs[0].detail).toMatchObject({
+      event: 'command', action: 'ignore', cmd: 'forward', reason: 'calibrating', phase: 'CALIBRATING',
+    });
+    const second = core.action('press', { cmd: 'left' }, 1000);
+    expect(second.logs.filter((row) => row.detail && row.detail.action === 'ignore')).toHaveLength(0);
+    const third = core.action('press', { cmd: 'left' }, 2600);
+    const thirdLog = third.logs.find((row) => row.detail && row.detail.action === 'ignore');
+    expect(thirdLog.detail).toMatchObject({ cmd: 'left', reason: 'calibrating', skipped: 1 });
+  });
+
+  test('state 摘要每 5 秒一条，字段齐全，且不新增/改变 nextWakeAtMs', () => {
+    const core = calibrated({ addonMode: 1, pelvicDelta: 3 }, { pressure: 14 });
+    const runs = stepLoop(core, 3050, 16000, () => still({ pressure: 14 }));
+    const logs = detailLogs(runs, 'state');
+    expect(logs.map((row) => row.atMs)).toEqual([5000, 10000, 15000]);
+    expect(logs[0].level).toBe('info');
+    expect(logs[0].detail).toMatchObject({
+      event: 'state', phase: 'STOPPED', cmd: null, posture: 'prone', level: 1,
+      compliantStreak: 0, headingConfidence: 'high', headingConfidenceReason: '',
+      addonState: 'active', addonTarget: 17, imuOnline: true, magAccuracy: null,
+    });
+    expect(logs[0].detail.pressure).toBeCloseTo(14, 1);
+    for (const key of ['accelStd', 'gyroMean', 'heading', 'tiltDeg']) {
+      expect(typeof logs[0].detail[key]).toBe('number');
+    }
+    // 5000 时状态日志到期，但 nextWakeAtMs 仍只由既有候选决定（4500 结算后下次停止检查 5500）
+    for (const ts of [5000, 10000, 15000]) {
+      const due = runs.find((run) => run.ts === ts);
+      expect(due.result.logs.some((row) => row.detail && row.detail.event === 'state')).toBe(true);
+      expect(due.result.nextWakeAtMs).toBe(ts + 500);
+    }
+  });
+
+  test('校准开始/结束、暂停/继续、参数更新都写 info 并带 detail', () => {
+    const core = calibrated();
+    const recali = core.action('recalibrate', {}, 3100);
+    const calibStart = recali.logs.find((row) => row.detail && row.detail.event === 'calibration');
+    expect(calibStart).toMatchObject({ level: 'info', message: '重新校准，请保持不动' });
+    expect(calibStart.detail).toMatchObject({
+      event: 'calibration', action: 'start', calibSec: 3, calibEndMs: 6100, retries: 0,
+    });
+    let calibEnd = null;
+    for (let t = 3150; t <= 6200; t += 50) {
+      const res = core.step({ nowMs: t, events: imuEvents(still()) });
+      const row = res.logs.find((entry) => entry.detail && entry.detail.event === 'calibration'
+        && entry.detail.action === 'end');
+      if (row) calibEnd = row;
+    }
+    expect(calibEnd).toBeTruthy();
+
+    const paused = core.action('pause', {}, 6300);
+    expect(paused.logs[0]).toMatchObject({ level: 'info', message: '已暂停' });
+    expect(paused.logs[0].detail).toMatchObject({ event: 'pause', action: 'pause', phase: 'STOPPED' });
+    const resumed = core.action('resume', {}, 6500);
+    expect(resumed.logs[0]).toMatchObject({ level: 'info', message: '已继续' });
+    expect(resumed.logs[0].detail).toMatchObject({ event: 'pause', action: 'resume', phase: 'STOPPED' });
+
+    const updated = core.setParams({ reactionSec: 2, shockVoltage: 20 });
+    const paramsLog = updated.logs.find((row) => row.detail && row.detail.event === 'params');
+    expect(paramsLog).toMatchObject({ level: 'info', message: '参数已更新' });
+    expect(paramsLog.detail.changes).toEqual({
+      reactionSec: { from: 3, to: 2 },
+      shockVoltage: { from: 10, to: 20 },
+    });
+  });
+
+  test('持续按住转向 60 秒：info 日志总量不超过约 60 条/分钟（违规除外）', () => {
+    const core = new RcCarCore({ params: { reactionSec: 1, turnDeg: 20, durationMin: 0 } });
+    const logs = [];
+    const collect = (res) => { logs.push(...(res.logs || [])); };
+    collect(core.start(0));
+    let nextPressAt = 4000;
+    for (let t = 50; t <= 60000; t += 50) {
+      if (t >= 4000 && t >= nextPressAt) {
+        collect(core.action('press', { cmd: 'left' }, t));
+        nextPressAt = t + 400;
+      }
+      const deg = t >= 4000 ? (t - 4000) * 0.03 : 0;
+      collect(core.step({ nowMs: t, events: imuEvents(still({ deg })) }));
+    }
+    const infoLogs = logs.filter((row) => row.level === 'info'
+      && !(row.detail && row.detail.event === 'violation'));
+    expect(core.snapshot().stats.violations).toBe(0);
+    expect(infoLogs.length).toBeLessThanOrEqual(60);
+    const turnPass = infoLogs.filter((row) => row.detail && row.detail.event === 'judge-pass'
+      && row.detail.check === 'turn');
+    expect(turnPass.length).toBeGreaterThan(20);
+    expect(turnPass.length).toBeLessThanOrEqual(30);
+    expect(turnPass.some((row) => row.detail.skipped >= 1)).toBe(true);
+    const stateLogs = infoLogs.filter((row) => row.detail && row.detail.event === 'state');
+    expect(stateLogs).toHaveLength(12);
+  });
+});

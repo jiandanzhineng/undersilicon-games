@@ -14,7 +14,7 @@
 // accel int16×0.00478515625 m/s²，gyro int16×0.0625 °/s，小端十六进制。
 
 const GAME_ID = 'rc-car';
-const VERSION = '1.0.8';
+const VERSION = '1.0.9';
 const TITLE = '遥控车';
 
 const LOG_LIMIT = 20;
@@ -45,6 +45,9 @@ const MANUAL_SHOCK_COOLDOWN_MS = 1000;
 const PRESSURE_STALL_MS = 10000;         // 压力读数多久几乎不变视为可能没接好
 const PRESSURE_STALL_DELTA_KPA = 0.05;   // 10 秒内变化小于此值视为几乎不变
 const HEALTH_LOG_MIN_INTERVAL_MS = 5000; // 同类传感器健康日志最小间隔
+const JUDGE_PASS_LOG_INTERVAL_MS = 2000; // 同一判定通过日志最小间隔
+const COMMAND_IGNORE_LOG_INTERVAL_MS = 2000; // 同类忽略指令日志最小间隔
+const STATE_LOG_INTERVAL_MS = 5000; // 状态摘要日志最小间隔（不参与唤醒调度）
 const QUAT_SCALE = 1 / 32768;
 const ACCEL_SCALE = 0.00478515625;
 const GYRO_SCALE = 0.0625;
@@ -322,6 +325,7 @@ class RcCarCore {
     rt.calibEndMs = nowMs + Math.max(1, this.cfg.calibSec) * 1000;
     rt.level = 1;
     rt.manualShockReadyAtMs = nowMs;
+    rt.stateLogAtMs = nowMs;
     this._effects.push({ type: 'device.set-report-delay', role: 'imu', ms: 50 });
     if (this.cfg.addonMode > 0) {
       // 附加规则读括约肌压力：与 pressure-edging-v2 一致把上报间隔压到 100ms。
@@ -349,6 +353,7 @@ class RcCarCore {
         durationMin: this.cfg.durationMin,
         shockDurationMs: this.cfg.shockDurationMs,
         escalation: !!this.cfg.escalation,
+        calibEndMs: rt.calibEndMs,
       },
     );
     return this._ok(nowMs);
@@ -362,7 +367,13 @@ class RcCarCore {
     this.rt.paused = true;
     // 暂停立即停掉正在进行的电击
     this._effects.push({ type: 'device.shock-stop', role: 'punish' });
-    this._log('info', '已暂停', nowMs);
+    this._log('info', '已暂停', nowMs, {
+      event: 'pause',
+      action: 'pause',
+      phase: this.rt.phase,
+      cmd: this.rt.command ? this.rt.command.cmd : null,
+      level: this.rt.level,
+    });
     return this._ok(nowMs);
   }
 
@@ -395,7 +406,13 @@ class RcCarCore {
       rt.stoppedAtMs = nowMs;
       rt.stopCheckAtMs = nowMs + Math.max(0, this.cfg.stopGraceSec) * 1000;
     }
-    this._log('info', '已继续', nowMs);
+    this._log('info', '已继续', nowMs, {
+      event: 'pause',
+      action: 'resume',
+      phase: rt.phase,
+      cmd: rt.command ? rt.command.cmd : null,
+      level: rt.level,
+    });
     return this._ok(nowMs);
   }
 
@@ -414,6 +431,12 @@ class RcCarCore {
     const previousMode = this.cfg.addonMode;
     const next = this._applyParams(params, true);
     if (next.error) return this._fail('INVALID_PARAMS', next.error);
+    const changes = {};
+    for (const spec of PARAMS) {
+      if (next.values[spec.key] !== this.cfg[spec.key]) {
+        changes[spec.key] = { from: this.cfg[spec.key], to: next.values[spec.key] };
+      }
+    }
     Object.assign(this.cfg, next.values);
     const rt = this.rt;
     if (rt.running && rt.endTimeMs && this.cfg.durationMin !== previousDuration) {
@@ -423,7 +446,12 @@ class RcCarCore {
     }
     rt.level = clamp(rt.level, 1, this._maxLevel());
     if (previousMode !== this.cfg.addonMode) this._resetAddon(rt.lastUpdateTs);
-    this._log('info', '参数已更新', rt.lastUpdateTs);
+    this._log('info', '参数已更新', rt.lastUpdateTs, {
+      event: 'params',
+      changes,
+      level: rt.level,
+      maxLevel: this._maxLevel(),
+    });
     return this._ok(rt.lastUpdateTs);
   }
 
@@ -443,7 +471,7 @@ class RcCarCore {
       if (!CMD_SET.has(cmd)) return this._fail('INVALID_ACTION', '未知指令');
       // 校准期间按方向键忽略：不建指令、不发口令（否则校准永远不会完成）
       if (this.rt.phase === PHASE.CALIBRATING) {
-        this._log('info', '校准中，忽略方向指令', nowMs);
+        this._commandIgnored(nowMs, cmd, 'calibrating');
         return this._ok(nowMs);
       }
       this._onPress(nowMs, cmd);
@@ -668,6 +696,11 @@ class RcCarCore {
       healthLastState: {},
       healthPending: {},
       confidenceHealth: null,
+      stateLogAtMs: null,
+      judgePassLogAtMs: {},
+      judgePassSkipped: {},
+      commandIgnoreAtMs: {},
+      commandIgnoreSkipped: {},
       quat: null,
       accel: null,
       gyro: null,
@@ -880,6 +913,86 @@ class RcCarCore {
     // 快照里的 logs 只保留 level/message/atMs，避免 detail 撑大快照
     this.rt.logs.unshift(base);
     if (this.rt.logs.length > LOG_LIMIT) this.rt.logs.length = LOG_LIMIT;
+  }
+
+  // 忽略指令日志：同类（原因）2 秒内只写一条，被跳过的次数记到下一条
+  _commandIgnored(nowMs, cmd, reason) {
+    const rt = this.rt;
+    const at = Number.isFinite(nowMs) ? nowMs : rt.lastUpdateTs;
+    const last = rt.commandIgnoreAtMs[reason];
+    if (last != null && at - last < COMMAND_IGNORE_LOG_INTERVAL_MS) {
+      rt.commandIgnoreSkipped[reason] = (rt.commandIgnoreSkipped[reason] || 0) + 1;
+      return false;
+    }
+    rt.commandIgnoreAtMs[reason] = at;
+    const skipped = rt.commandIgnoreSkipped[reason] || 0;
+    rt.commandIgnoreSkipped[reason] = 0;
+    const texts = {
+      calibrating: '校准中，忽略方向指令',
+      'already-standing': '已处于直立姿态，忽略立起来指令',
+      'already-prone': '已处于趴姿，忽略爬下指令',
+      standing: '直立姿态下不能爬行，忽略指令',
+    };
+    const detail = {
+      event: 'command', action: 'ignore', cmd, reason, phase: rt.phase, posture: rt.posture,
+    };
+    if (skipped > 0) detail.skipped = skipped;
+    this._log('info', texts[reason] || '忽略指令', at, detail);
+    return true;
+  }
+
+  // 判定通过日志：同一 check+cmd 2 秒内只写一条，被跳过的次数记到下一条的 skipped
+  _judgePassLog(check, nowMs, cmd, extra) {
+    const rt = this.rt;
+    const at = Number.isFinite(nowMs) ? nowMs : rt.lastUpdateTs;
+    const key = `${check}:${cmd || ''}`;
+    const last = rt.judgePassLogAtMs[key];
+    if (last != null && at - last < JUDGE_PASS_LOG_INTERVAL_MS) {
+      rt.judgePassSkipped[key] = (rt.judgePassSkipped[key] || 0) + 1;
+      return false;
+    }
+    rt.judgePassLogAtMs[key] = at;
+    const skipped = rt.judgePassSkipped[key] || 0;
+    rt.judgePassSkipped[key] = 0;
+    const labels = { motion: '动作', turn: '转向', posture: '起趴', stop: '停止' };
+    const detail = Object.assign({ event: 'judge-pass', check, cmd }, extra);
+    if (skipped > 0) detail.skipped = skipped;
+    this._log('info', `判定通过（${labels[check] || check}）`, at, detail);
+    return true;
+  }
+
+  // 状态摘要：每 5 秒最多一条；只在自然 step 的 _advance 中顺带检查，绝不参与 nextWakeAtMs
+  _maybeStateLog(nowMs) {
+    const rt = this.rt;
+    if (rt.stateLogAtMs != null && nowMs - rt.stateLogAtMs < STATE_LOG_INTERVAL_MS) return;
+    rt.stateLogAtMs = nowMs;
+    const motion = this._motionStats(nowMs);
+    const cmd = rt.command ? rt.command.cmd : null;
+    const tilt = round2(this._tiltDeg());
+    this._log(
+      'info',
+      `状态：${rt.phase}${cmd ? ' ' + CMD_TEXT[cmd] : ''} ${rt.level}档 倾角 ${fmtFixed(tilt, 1)}°`,
+      nowMs,
+      {
+        event: 'state',
+        phase: rt.phase,
+        cmd,
+        posture: rt.posture,
+        level: rt.level,
+        compliantStreak: rt.compliantStreak,
+        accelStd: round2(motion.accelStd),
+        gyroMean: round2(motion.gyroMean),
+        heading: round2(this._heading()),
+        headingConfidence: this._headingConfidence(),
+        headingConfidenceReason: this._headingConfidenceReason(),
+        tiltDeg: tilt,
+        pressure: rt.pressure == null ? null : round1(rt.pressure),
+        addonState: this._addonState(),
+        addonTarget: this._addonTarget(),
+        imuOnline: !!rt.sensorOnline,
+        magAccuracy: rt.magAccuracy,
+      },
+    );
   }
 
   // 传感器健康日志：只在状态切换时写，同类两次之间至少间隔 5 秒；
@@ -1414,6 +1527,7 @@ class RcCarCore {
     this._checkPressureHealth(nowMs);
     this._checkConfidenceHealth(nowMs);
     this._flushHealthLogs(nowMs);
+    this._maybeStateLog(nowMs);
     if (rt.phase === PHASE.CALIBRATING) {
       this._checkCalibration(nowMs);
       if (rt.phase === PHASE.CALIBRATING) return;
@@ -1472,7 +1586,15 @@ class RcCarCore {
       rt.calibQuatGravityVecs = [];
       rt.calibGyro = [];
       this._emitPrompt('calib_start', nowMs);
-      this._log('warn', `检测到移动，重新校准（第 ${rt.calibRetries} 次）`, nowMs);
+      this._log('warn', `检测到移动，重新校准（第 ${rt.calibRetries} 次）`, nowMs, {
+        event: 'calibration',
+        action: 'restart',
+        retries: rt.calibRetries,
+        accelStd: round2(motion.accelStd),
+        gyroMean: round2(motion.gyroMean),
+        accelThreshold: round2(this.cfg.motionAccelStd),
+        gyroThreshold: round2(this.cfg.motionGyroDps),
+      });
       return;
     }
     if (nowMs >= rt.calibEndMs) this._finishCalibration(nowMs);
@@ -1525,6 +1647,7 @@ class RcCarCore {
       nowMs,
       {
         event: 'calibration',
+        action: 'end',
         accelStd: round2(rt.baseline.accelStd),
         gyroMean: round2(rt.baseline.gyroMean),
         pressureBaseline: round2(rt.baseline.pressure),
@@ -1802,15 +1925,15 @@ class RcCarCore {
       return;
     }
     if (cmd === 'stand' && rt.posture === POSTURE.STANDING && !(current && current.cmd === 'prone')) {
-      this._log('info', '已处于直立姿态，忽略立起来指令', nowMs);
+      this._commandIgnored(nowMs, cmd, 'already-standing');
       return;
     }
     if (cmd === 'prone' && rt.posture === POSTURE.PRONE && !(current && current.cmd === 'stand')) {
-      this._log('info', '已处于趴姿，忽略爬下指令', nowMs);
+      this._commandIgnored(nowMs, cmd, 'already-prone');
       return;
     }
     if (DRIVE_CMDS.has(cmd) && rt.posture === POSTURE.STANDING) {
-      this._log('info', '直立姿态下不能爬行，忽略指令', nowMs);
+      this._commandIgnored(nowMs, cmd, 'standing');
       return;
     }
     this._startCommand(nowMs, cmd);
@@ -1854,11 +1977,22 @@ class RcCarCore {
     rt.addonBelowSinceMs = 0;
     if (isPosture) rt.postureBrokenCooldownUntilMs = 0;
     this._emitPrompt(`cmd_${cmd}`, nowMs);
-    this._log('info', `指令：${CMD_TEXT[cmd]}`, nowMs);
+    this._log('info', `指令：${CMD_TEXT[cmd]}`, nowMs, {
+      event: 'command',
+      action: 'start',
+      cmd,
+      phase: rt.phase,
+      posture: rt.posture,
+      level: rt.level,
+      held: !isPosture,
+      windowMs,
+      deadlineMs: nowMs + windowMs,
+      heading: round2(this._heading()),
+    });
   }
 
   // 真正完成一条指令：只有这里能加连续完成并降档（规则：只有真完成才降档）
-  _completeCommand(nowMs) {
+  _completeCommand(nowMs, cmd = null) {
     const rt = this.rt;
     rt.stats.completed += 1;
     rt.compliantStreak += 1;
@@ -1870,7 +2004,16 @@ class RcCarCore {
         this._log('info', `降到 ${rt.level} 档`, nowMs);
       }
     }
-    this._log('debug', '指令完成', nowMs);
+    this._log('info', `指令完成（${CMD_TEXT[cmd] || cmd || '--'}）`, nowMs, {
+      event: 'command',
+      action: 'end',
+      cmd,
+      reason: 'complete',
+      phase: rt.phase,
+      posture: rt.posture,
+      level: rt.level,
+      compliantStreak: rt.compliantStreak,
+    });
   }
 
   // 指令结束但没有完成：违规过的清零连续完成；没违规的算中性，连续完成不变
@@ -1879,12 +2022,19 @@ class RcCarCore {
     const command = rt.command;
     if (!command) return;
     rt.command = null;
-    if (command.violated) {
-      rt.compliantStreak = 0;
-      this._log('debug', `指令结束（${reason}），未完成`, nowMs);
-      return;
-    }
-    this._log('debug', `指令结束（${reason}），未完成也不是违规`, nowMs);
+    if (command.violated) rt.compliantStreak = 0;
+    this._log('info', `指令结束（${reason}）`, nowMs, {
+      event: 'command',
+      action: 'end',
+      cmd: command.cmd,
+      reason,
+      phase: rt.phase,
+      posture: rt.posture,
+      level: rt.level,
+      violated: !!command.violated,
+      judged: !!command.judged,
+      held: !!command.held,
+    });
   }
 
   // 前进/后退松开（含按住超时）：只有经过动作判定的指令才进入「待完成」，
@@ -1893,14 +2043,23 @@ class RcCarCore {
     const rt = this.rt;
     if (!command) return;
     rt.command = null;
-    if (command.violated) {
-      this._log('debug', `指令结束（${reason}），违规不算完成`, nowMs);
-      return;
-    }
-    if (!command.judged) {
-      this._log('debug', `指令结束（${reason}），未进入动作判定，中性`, nowMs);
-      return;
-    }
+    const outcome = command.violated ? 'violated' : (command.judged ? 'pending-stop' : 'unjudged');
+    const outcomeText = command.violated ? '违规不算完成' : (command.judged ? '等待停止检查' : '未进入动作判定，中性');
+    this._log('info', `指令结束（${reason}，${outcomeText}）`, nowMs, {
+      event: 'command',
+      action: 'end',
+      cmd: command.cmd,
+      reason,
+      outcome,
+      phase: rt.phase,
+      posture: rt.posture,
+      level: rt.level,
+      violated: !!command.violated,
+      judged: !!command.judged,
+      held: false,
+    });
+    if (command.violated) return;
+    if (!command.judged) return;
     rt.pendingCheck = { cmd: command.cmd, reason };
   }
 
@@ -1909,13 +2068,28 @@ class RcCarCore {
     const rt = this.rt;
     const pending = rt.pendingCheck;
     rt.pendingCheck = null;
-    if (this._motionStats(nowMs, rt.stoppedAtMs).moving) {
+    const stats = this._motionStats(nowMs, rt.stoppedAtMs);
+    if (stats.moving) {
       if (pending) rt.stats.violatedCommands += 1;
       this._violate(nowMs, 'not-stopped');
       rt.stopCheckAtMs = nowMs + Math.max(0, this.cfg.reactionSec) * 1000;
       return;
     }
-    if (pending) this._completeCommand(nowMs);
+    if (pending) {
+      const accelLimit = rt.baseline.accelStd + this.cfg.motionAccelStd;
+      const gyroLimit = rt.baseline.gyroMean + this.cfg.motionGyroDps;
+      this._judgePassLog('stop', nowMs, pending.cmd, {
+        accelStd: round2(stats.accelStd),
+        gyroMean: round2(stats.gyroMean),
+        baselineAccelStd: round2(rt.baseline.accelStd),
+        baselineGyroMean: round2(rt.baseline.gyroMean),
+        accelThreshold: round2(accelLimit),
+        gyroThreshold: round2(gyroLimit),
+        accelDelta: round2(this.cfg.motionAccelStd),
+        gyroDelta: round2(this.cfg.motionGyroDps),
+      });
+      this._completeCommand(nowMs, pending.cmd);
+    }
     rt.stopCheckAtMs = nowMs + MOTION_WINDOW_MS;
   }
 
@@ -1975,13 +2149,18 @@ class RcCarCore {
       ? tilt >= this.cfg.standAngleDeg
       : tilt <= this.cfg.proneAngleDeg;
     if (reached) {
+      const threshold = command.cmd === 'stand' ? this.cfg.standAngleDeg : this.cfg.proneAngleDeg;
+      this._judgePassLog('posture', nowMs, command.cmd, {
+        tiltDeg: round2(tilt),
+        thresholdDeg: round2(threshold),
+      });
       rt.posture = command.cmd === 'stand' ? POSTURE.STANDING : POSTURE.PRONE;
       rt.postureBrokenCooldownUntilMs = 0;
       if (command.violated) {
         this._endCommand(nowMs, 'posture-after-violation');
       } else {
         rt.command = null;
-        this._completeCommand(nowMs);
+        this._completeCommand(nowMs, command.cmd);
       }
       this._enterStopped(nowMs);
       return;
@@ -2052,6 +2231,21 @@ class RcCarCore {
       command.judged = true;
       if (!command.violated) command.status = 'ok';
       command.deadlineMs = nowMs + MOTION_WINDOW_MS;
+      const accelLimit = rt.baseline.accelStd + this.cfg.motionAccelStd;
+      const gyroLimit = rt.baseline.gyroMean + this.cfg.motionGyroDps;
+      this._judgePassLog('motion', nowMs, command.cmd, {
+        accelStd: round2(motion.accelStd),
+        gyroMean: round2(motion.gyroMean),
+        baselineAccelStd: round2(rt.baseline.accelStd),
+        baselineGyroMean: round2(rt.baseline.gyroMean),
+        accelThreshold: round2(accelLimit),
+        gyroThreshold: round2(gyroLimit),
+        accelDelta: round2(this.cfg.motionAccelStd),
+        gyroDelta: round2(this.cfg.motionGyroDps),
+        headingDelta: round2(evalHeading - command.headingRef),
+        tolerance: round2(this.cfg.headingTolerance),
+        confidence: this._headingConfidence(),
+      });
     }
   }
 
@@ -2076,6 +2270,10 @@ class RcCarCore {
     }
     const progress = this._commandProgress();
     if (progress >= this.cfg.turnDeg) {
+      this._judgePassLog('turn', nowMs, command.cmd, {
+        progressDeg: round2(progress),
+        targetDeg: round2(this.cfg.turnDeg),
+      });
       if (!command.violated) command.status = 'ok';
       if (command.held) {
         this._beginTurnWindow(nowMs);
@@ -2085,7 +2283,7 @@ class RcCarCore {
         this._enterStopped(nowMs);
       } else {
         rt.command = null;
-        this._completeCommand(nowMs);
+        this._completeCommand(nowMs, command.cmd);
         this._enterStopped(nowMs);
       }
       return;
@@ -2140,6 +2338,18 @@ class RcCarCore {
   // 回到校准阶段：不计违规，当前指令直接丢弃（不计完成）
   _recalibrate(nowMs) {
     const rt = this.rt;
+    if (rt.command) {
+      this._log('info', '指令结束（recalibrate）', nowMs, {
+        event: 'command',
+        action: 'end',
+        cmd: rt.command.cmd,
+        reason: 'recalibrate',
+        violated: !!rt.command.violated,
+        judged: !!rt.command.judged,
+        phase: rt.phase,
+        level: rt.level,
+      });
+    }
     rt.command = null;
     rt.pendingCheck = null;
     rt.posture = POSTURE.PRONE;
@@ -2172,7 +2382,13 @@ class RcCarCore {
     rt.addonPromptArmed = true;
     rt.edgingLatched = false;
     this._emitPrompt('calib_start', nowMs);
-    this._log('info', '重新校准，请保持不动', nowMs);
+    this._log('info', '重新校准，请保持不动', nowMs, {
+      event: 'calibration',
+      action: 'start',
+      calibSec: this.cfg.calibSec,
+      calibEndMs: rt.calibEndMs,
+      retries: rt.calibRetries,
+    });
   }
 
   _finish(nowMs, reason) {
@@ -2183,6 +2399,18 @@ class RcCarCore {
     rt.ended = true;
     rt.endReason = reason || 'stop';
     rt.endedAtMs = nowMs;
+    if (rt.command) {
+      this._log('info', '指令结束（game-end）', nowMs, {
+        event: 'command',
+        action: 'end',
+        cmd: rt.command.cmd,
+        reason: 'game-end',
+        violated: !!rt.command.violated,
+        judged: !!rt.command.judged,
+        phase: rt.phase,
+        level: rt.level,
+      });
+    }
     rt.command = null;
     rt.pendingCheck = null;
     rt.stoppedAtMs = 0;
