@@ -14,12 +14,15 @@
 // accel int16×0.00478515625 m/s²，gyro int16×0.0625 °/s，小端十六进制。
 
 const GAME_ID = 'rc-car';
-const VERSION = '1.0.9';
+const VERSION = '1.0.10';
 const TITLE = '遥控车';
 
 const LOG_LIMIT = 20;
 const MOTION_WINDOW_MS = 1000;      // 动作能量统计窗口
 const HEADING_SMOOTH_WINDOW_MS = 600; // 直线移动跑偏判定的航向平滑窗口
+const HEADING_HISTORY_MIN_INTERVAL_MS = 200; // 指令航向历史最小采样间隔
+const HEADING_HISTORY_EXTRA_MS = 1000; // 航向历史在判定窗口外多保留的余量
+const OFF_HEADING_WINDOW_MIN_MS = 2000; // 朝向偏离滑动窗口下限（反应时间更短时按 2 秒算）
 const MAX_HEADING_SAMPLES = 60;     // 约 3 秒 @50ms
 const HOLD_KEEPALIVE_MS = 1200;     // 按住指令重发超时（契约 1200ms）
 const IMU_OFFLINE_MS = 2000;        // IMU 无数据多久视为离线
@@ -88,7 +91,7 @@ const PARAMS = [
   { key: 'voiceEnabled', type: 'boolean', default: true, label: '语音播报', group: 'core', description: '执行端是否播放口令语音' },
   { key: 'motionAccelStd', type: 'number', default: 0.15, min: 0.05, max: 5, step: 0.05, label: '动作加速度阈值', unit: 'm/s²', group: 'difficulty', description: '加速度模长标准差超过基线多少算在动', required: false },
   { key: 'motionGyroDps', type: 'number', default: 20, min: 2, max: 200, step: 1, label: '动作角速度阈值', unit: '°/s', group: 'difficulty', description: '角速度均值超过基线多少算在动', required: false },
-  { key: 'headingTolerance', type: 'number', default: 35, min: 10, max: 90, step: 1, label: '朝向容差', unit: '°', group: 'difficulty', description: '前进/后退时允许偏离起始朝向的角度', required: false },
+  { key: 'headingTolerance', type: 'number', default: 35, min: 10, max: 90, step: 1, label: '朝向容差', unit: '°', group: 'difficulty', description: '前进/后退时允许在短时间窗口内偏离参考朝向的角度（窗口取反应时间与 2 秒的较大值）', required: false },
   { key: 'stopGraceSec', type: 'number', default: 1.5, min: 0.5, max: 5, step: 0.5, label: '停止缓冲', unit: '秒', group: 'difficulty', description: '喊停后仍允许动的缓冲时间', required: false },
   { key: 'postureSec', type: 'number', default: 4, min: 1, max: 15, step: 0.5, label: '起趴时限', unit: '秒', group: 'difficulty', description: '立起来或爬下口令的完成时限', required: false },
   { key: 'standAngleDeg', type: 'number', default: 55, min: 35, max: 85, step: 1, label: '直立判定角', unit: '°', group: 'difficulty', description: '相对趴姿重力方向夹角达到多少度算站直', required: false },
@@ -397,7 +400,7 @@ class RcCarCore {
       rt.calibPressure = [];
     } else if (rt.command) {
       rt.command.windowRef = this._heading();
-      if (DRIVE_CMDS.has(rt.command.cmd)) rt.command.headingRef = this._heading();
+      if (DRIVE_CMDS.has(rt.command.cmd)) this._resetHeadingEpoch(nowMs, this._heading());
       const windowSec = POSTURE_CMDS.has(rt.command.cmd) ? this.cfg.postureSec : this.cfg.reactionSec;
       rt.command.deadlineMs = nowMs + Math.max(0, windowSec) * 1000;
       if (!rt.command.violated) rt.command.status = 'pending';
@@ -851,6 +854,70 @@ class RcCarCore {
     return this.cfg.turnInvert ? -rawMean : rawMean;
   }
 
+  _offHeadingWindowMs() {
+    return Math.max(Math.max(0, this.cfg.reactionSec) * 1000, OFF_HEADING_WINDOW_MIN_MS);
+  }
+
+  // 开新航向 epoch：参考朝向、参考来源、历史与 epoch 起点一并重置
+  _resetHeadingEpoch(nowMs, refHeading, refSource = 'reset') {
+    const command = this.rt.command;
+    if (!command) return;
+    command.headingRef = refHeading;
+    command.headingRefSource = refSource;
+    command.headingHistory = [];
+    command.headingEpochStartMs = nowMs;
+  }
+
+  // epoch 内平滑航向：只用 epochStartMs 之后的 headingSamples；epoch 内还没有样本时用 epoch 开始时的参考
+  _epochSmoothedHeading(nowMs, command) {
+    const epochStartMs = Number.isFinite(command.headingEpochStartMs)
+      ? command.headingEpochStartMs
+      : command.sinceMs;
+    const cutoff = nowMs - HEADING_SMOOTH_WINDOW_MS;
+    let hasEpochSample = false;
+    const rows = [];
+    for (const row of this.rt.headingSamples) {
+      if (row.ts < epochStartMs || row.ts > nowMs) continue;
+      hasEpochSample = true;
+      if (row.ts >= cutoff) rows.push(row);
+    }
+    if (!hasEpochSample) return command.headingRef;
+    if (!rows.length) return this._heading();
+    const rawMean = mean(rows.map((row) => row.raw));
+    return this.cfg.turnInvert ? -rawMean : rawMean;
+  }
+
+  // 指令航向历史：每 >=200ms 记一个 {t, heading}；只保留覆盖 windowMs+1 秒的样本
+  // （窗口外最多留 1 个更早的样本作锚点，长静默时不丢参考），shift 摊还 O(1)。
+  _recordHeadingHistory(nowMs) {
+    const command = this.rt.command;
+    if (!command) return;
+    const history = command.headingHistory;
+    const last = history[history.length - 1];
+    if (!last || nowMs - last.t >= HEADING_HISTORY_MIN_INTERVAL_MS) {
+      history.push({ t: nowMs, heading: this._epochSmoothedHeading(nowMs, command) });
+    }
+    const keepAfter = nowMs - this._offHeadingWindowMs() - HEADING_HISTORY_EXTRA_MS;
+    while (history.length > 1 && history[1].t < keepAfter) history.shift();
+  }
+
+  // 窗口参考：取 t <= now - windowMs 的最近样本；历史不足一个窗口时回落到指令参考朝向
+  _offHeadingWindowRef(nowMs, command) {
+    const windowMs = this._offHeadingWindowMs();
+    const cutoff = nowMs - windowMs;
+    const history = command.headingHistory || [];
+    for (let i = history.length - 1; i >= 0; i -= 1) {
+      if (history[i].t <= cutoff) {
+        return { refHeading: history[i].heading, windowMs, refSource: 'window' };
+      }
+    }
+    return {
+      refHeading: command.headingRef,
+      windowMs,
+      refSource: command.headingRefSource || 'command-start',
+    };
+  }
+
   _reanchorHeading(q) {
     if (!q) return;
     const rt = this.rt;
@@ -864,7 +931,7 @@ class RcCarCore {
     if (!rt.command) return;
     const h = this._heading();
     if (DRIVE_CMDS.has(rt.command.cmd)) {
-      rt.command.headingRef = h;
+      this._resetHeadingEpoch(nowMs, h);
       rt.headingSamples = [{ ts: nowMs, raw: rt.headingRaw }];
     } else if (TURN_CMDS.has(rt.command.cmd)) {
       rt.command.windowRef = h;
@@ -1537,6 +1604,9 @@ class RcCarCore {
     // IMU 离线：暂停全部判定与附加规则，只保留 A 端的按住超时处理
     if (!rt.sensorOnline) return;
     this._updateAddon(nowMs);
+    if (rt.phase === PHASE.MOVING && rt.command && DRIVE_CMDS.has(rt.command.cmd)) {
+      this._recordHeadingHistory(nowMs);
+    }
     this._judge(nowMs);
   }
 
@@ -1549,6 +1619,7 @@ class RcCarCore {
       // 恢复后重新给缓冲/窗口，避免刚上线就按过期截止时间判违规
       rt.motionSamples = [];
       if (rt.phase === PHASE.MOVING && rt.command) {
+        if (DRIVE_CMDS.has(rt.command.cmd)) this._resetHeadingEpoch(nowMs, this._heading());
         rt.command.deadlineMs = nowMs + Math.max(0, this.cfg.reactionSec) * 1000;
       } else if (rt.phase === PHASE.TURNING && rt.command) {
         rt.command.windowRef = this._heading();
@@ -1873,14 +1944,23 @@ class RcCarCore {
     const cfg = this.cfg;
     if (reason === 'off-heading') {
       const command = rt.command;
-      const ref = command ? command.headingRef : this._heading();
-      const evalHeading = command ? this._smoothedHeading(nowMs, command.sinceMs) : this._heading();
-      const delta = evalHeading - ref;
       const tolerance = cfg.headingTolerance;
+      const info = command && command.lastOffHeading;
+      const delta = info
+        ? info.headingDelta
+        : (command ? this._epochSmoothedHeading(nowMs, command) - command.headingRef : 0);
+      const extra = { headingDelta: round2(delta), tolerance: round2(tolerance), confidence: this._headingConfidence() };
+      if (info) {
+        extra.refHeading = info.refHeading;
+        extra.currentHeading = info.currentHeading;
+        extra.windowMs = info.windowMs;
+        extra.refSource = info.refSource;
+        extra.offHeadingCount = info.offHeadingCount;
+      }
       return {
         label: '朝向偏离',
         message: `朝向偏离 ${fmtFixed(Math.abs(delta), 1)}° 超过容差 ${fmtFixed(tolerance, 1)}°`,
-        extra: { headingDelta: round2(delta), tolerance: round2(tolerance), confidence: this._headingConfidence() },
+        extra,
       };
     }
     if (reason === 'turn-timeout') {
@@ -1962,6 +2042,11 @@ class RcCarCore {
       sinceMs: nowMs,
       deadlineMs: nowMs + windowMs,
       headingRef: heading,
+      headingRefSource: 'command-start',
+      headingEpochStartMs: nowMs,
+      headingHistory: [],
+      offHeadingCount: 0,
+      lastOffHeading: null,
       windowRef: heading,
       lastPressMs: isPosture ? 0 : nowMs,
       status: 'pending',
@@ -2215,14 +2300,31 @@ class RcCarCore {
     const motion = this._motionStats(nowMs);
     if (motion.moving) command.everMoved = true;
     if (nowMs < command.deadlineMs) return;
-    const evalHeading = this._smoothedHeading(nowMs, command.sinceMs);
+    const evalHeading = this._epochSmoothedHeading(nowMs, command);
+    const win = this._offHeadingWindowRef(nowMs, command);
+    const headingDelta = evalHeading - win.refHeading;
     const offHeading = this._headingConfidence() === 'high'
-      && Math.abs(evalHeading - command.headingRef) > this.cfg.headingTolerance;
+      && Math.abs(headingDelta) > this.cfg.headingTolerance;
     let reason = null;
     if (!motion.moving) reason = command.everMoved ? 'no-move' : 'no-start';
     else if (offHeading) reason = 'off-heading';
+    if (reason === 'off-heading') {
+      command.offHeadingCount = (command.offHeadingCount || 0) + 1;
+      command.lastOffHeading = {
+        refHeading: round2(win.refHeading),
+        currentHeading: round2(evalHeading),
+        headingDelta: round2(headingDelta),
+        windowMs: win.windowMs,
+        refSource: win.refSource,
+        offHeadingCount: command.offHeadingCount,
+      };
+    }
     if (reason) {
       this._violate(nowMs, reason);
+      if (reason === 'off-heading') {
+        // 判过一次就换参考：同一次偏离不反复电，只在新的窗口里明显偏转才再判
+        this._resetHeadingEpoch(nowMs, evalHeading);
+      }
       // 同一条指令连续不服从：每隔 reactionSec 再判一次
       command.deadlineMs = nowMs + Math.max(0, this.cfg.reactionSec) * 1000;
       command.status = 'violating';
@@ -2242,7 +2344,11 @@ class RcCarCore {
         gyroThreshold: round2(gyroLimit),
         accelDelta: round2(this.cfg.motionAccelStd),
         gyroDelta: round2(this.cfg.motionGyroDps),
-        headingDelta: round2(evalHeading - command.headingRef),
+        headingDelta: round2(headingDelta),
+        refHeading: round2(win.refHeading),
+        currentHeading: round2(evalHeading),
+        windowMs: win.windowMs,
+        refSource: win.refSource,
         tolerance: round2(this.cfg.headingTolerance),
         confidence: this._headingConfidence(),
       });

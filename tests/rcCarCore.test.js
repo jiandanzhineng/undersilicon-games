@@ -2081,7 +2081,11 @@ describe('v1.0.8 诊断日志与传感器健康', () => {
     expect(logs[0].detail).toMatchObject({
       reason: 'off-heading', cmd: 'forward', phase: 'MOVING', level: 1, voltage: 10,
       durationMs: 1000, escalated: true, tolerance: 35, confidence: 'high',
+      windowMs: 3000, refSource: 'window', offHeadingCount: 1,
     });
+    for (const key of ['refHeading', 'currentHeading', 'headingDelta']) {
+      expect(typeof logs[0].detail[key]).toBe('number');
+    }
     expect(Math.abs(logs[0].detail.headingDelta)).toBeGreaterThan(35);
   });
 
@@ -2531,5 +2535,237 @@ describe('v1.0.9 判定通过与状态日志', () => {
     expect(turnPass.some((row) => row.detail.skipped >= 1)).toBe(true);
     const stateLogs = infoLogs.filter((row) => row.detail && row.detail.event === 'state');
     expect(stateLogs).toHaveLength(12);
+  });
+});
+
+// ---- v1.0.10：off-heading 滑动窗口判定 ----
+
+describe('v1.0.10 off-heading 滑动窗口判定', () => {
+  function logsOf(runs) {
+    const out = [];
+    for (const run of runs) out.push(...(run.result.logs || []));
+    return out;
+  }
+
+  function violationLogs(runs) {
+    return logsOf(runs).filter((row) => row.detail && row.detail.event === 'violation');
+  }
+
+  test('持续慢漂：60 秒匀速漂 90°（3 秒窗口仅约 4.5°）不电', () => {
+    const core = calibrated({ reactionSec: 3, headingTolerance: 35 });
+    core.action('press', { cmd: 'forward' }, 3500);
+    const runs = stepLoop(core, 3550, 63500, (t) => crawling(t, { deg: (t - 3500) * 0.0015 }), {
+      refill: { cmd: 'forward', nextAt: 3900 },
+    });
+    expect(core.snapshot().stats.violations).toBe(0);
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+    const passes = logsOf(runs).filter((row) => row.detail && row.detail.event === 'judge-pass'
+      && row.detail.check === 'motion');
+    expect(passes.length).toBeGreaterThan(10);
+    const windowPass = passes.find((row) => row.detail.refSource === 'window');
+    expect(windowPass).toBeTruthy();
+    expect(windowPass.detail.windowMs).toBe(3000);
+    expect(Math.abs(windowPass.detail.headingDelta)).toBeLessThan(10);
+  });
+
+  test('3 秒内急转 50° 电 1 次，之后同一偏离不再重复电', () => {
+    const core = calibrated({ reactionSec: 3, headingTolerance: 35 });
+    core.action('press', { cmd: 'forward' }, 3500);
+    stepLoop(core, 3550, 6500, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
+    expect(core.snapshot().stats.violations).toBe(0);
+    const runs = stepLoop(core, 6550, 12500, (t) => crawling(t, {
+      deg: t <= 7000 ? (t - 6500) * 0.1 : 50,
+    }), { refill: { cmd: 'forward', nextAt: 6900 } });
+    expect(effectsOf(runs, 'device.shock')).toHaveLength(1);
+    const logs = violationLogs(runs);
+    expect(logs).toHaveLength(1);
+    expect(logs[0].atMs).toBe(7500);
+    expect(logs[0].detail).toMatchObject({
+      reason: 'off-heading', refSource: 'window', windowMs: 3000, offHeadingCount: 1,
+    });
+    expect(logs[0].detail.headingDelta).toBeGreaterThan(35);
+    expect(logs[0].detail.currentHeading - logs[0].detail.refHeading)
+      .toBeCloseTo(logs[0].detail.headingDelta, 0);
+  });
+
+  test('同一指令三次明显偏转：每次窗口内偏转都照常电击（共 3 次）', () => {
+    const core = calibrated({ reactionSec: 3, headingTolerance: 35 });
+    core.action('press', { cmd: 'forward' }, 3500);
+    stepLoop(core, 3550, 6500, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
+    const degAt = (t) => {
+      if (t <= 7000) return (t - 6500) * 0.1;
+      if (t < 7600) return 50;
+      if (t <= 8100) return 50 + (t - 7600) * 0.1;
+      if (t < 10600) return 100;
+      if (t <= 11100) return 100 + (t - 10600) * 0.1;
+      return 150;
+    };
+    const runs = stepLoop(core, 6550, 15500, (t) => crawling(t, { deg: degAt(t) }), {
+      refill: { cmd: 'forward', nextAt: 6900 },
+    });
+    expect(effectsOf(runs, 'device.shock')).toHaveLength(3);
+    const logs = violationLogs(runs);
+    expect(logs.map((row) => row.atMs)).toEqual([7500, 10500, 13500]);
+    expect(logs.map((row) => row.detail.offHeadingCount)).toEqual([1, 2, 3]);
+    // 后续违规的参考就是上一次判定的当前航向（reset epoch）
+    for (let i = 1; i < logs.length; i += 1) {
+      expect(logs[i].detail.refSource).toBe('reset');
+      expect(logs[i].detail.refHeading).toBe(logs[i - 1].detail.currentHeading);
+    }
+  });
+
+  test('首判（历史不足一个窗口）用指令起始朝向，与旧逻辑一致', () => {
+    const core = calibrated({ reactionSec: 1, headingTolerance: 35 });
+    core.action('press', { cmd: 'forward' }, 3500);
+    // reactionSec=1 → 首判在 4500，窗口 2000ms 但指令只过了 1000ms，历史不足 → 回落 command-start
+    const runs = stepLoop(core, 3550, 4600, (t) => crawling(t, {
+      deg: Math.min(60, (t - 3500) * 0.3),
+    }), { refill: { cmd: 'forward', nextAt: 3900 } });
+    const logs = violationLogs(runs);
+    expect(logs).toHaveLength(1);
+    expect(logs[0].atMs).toBe(4500);
+    expect(logs[0].detail).toMatchObject({
+      reason: 'off-heading', refSource: 'command-start', refHeading: 0, windowMs: 2000, offHeadingCount: 1,
+    });
+    expect(logs[0].detail.headingDelta).toBeCloseTo(60, 0);
+  });
+
+  test('方向置信度低时，窗口内急转也不判 off-heading', () => {
+    const core = calibrated({ reactionSec: 3, headingTolerance: 35 });
+    core.action('press', { cmd: 'forward' }, 3500);
+    let nextRefill = 3900;
+    const runs = [];
+    for (let t = 3550; t <= 9000; t += 50) {
+      if (t >= nextRefill) {
+        core.action('press', { cmd: 'forward', seq: 1 }, t);
+        nextRefill = t + 400;
+      }
+      const deg = t <= 6500 ? 0 : Math.min(60, (t - 6500) * 0.1);
+      const res = core.step({
+        nowMs: t,
+        events: [...imuEvents(crawling(t, { deg })), prop('mag_accuracy', 0)],
+      });
+      runs.push({ ts: t, result: res });
+    }
+    expect(core.snapshot().headingConfidence).toBe('low');
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+    expect(core.snapshot().stats.violations).toBe(0);
+  });
+
+  test('转向到 120° 后同 tick 切前进：不因转向末段平滑样本误电', () => {
+    const core = calibrated({ reactionSec: 3, headingTolerance: 35 });
+    core.action('press', { cmd: 'left' }, 3500);
+    core.action('release', { cmd: 'left' }, 3900);
+    stepLoop(core, 3950, 5950, () => still());
+    stepLoop(core, 6000, 6450, (t) => crawling(t, { deg: (t - 5900) * 0.2 }));
+    // 6500 转向达标完成，同 tick 切前进并在 6500 再走一步（含 120° 四元数）
+    core.step({ nowMs: 6500, events: imuEvents(crawling(6500, { deg: 120 })) });
+    core.action('press', { cmd: 'forward' }, 6500);
+    const runs = [];
+    let nextRefill = 6900;
+    for (let t = 6500; t <= 11000; t += 50) {
+      if (t >= nextRefill) {
+        core.action('press', { cmd: 'forward', seq: 1 }, t);
+        nextRefill = t + 400;
+      }
+      const res = core.step({ nowMs: t, events: imuEvents(crawling(t, { deg: 120 })) });
+      runs.push({ ts: t, result: res });
+    }
+    expect(core.snapshot().heading).toBeCloseTo(120, 0);
+    expect(violationLogs(runs)).toEqual([]);
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+  });
+
+  test('暂停期间转到 72° 后继续：不因暂停前平滑样本误电', () => {
+    const core = calibrated({ reactionSec: 3, headingTolerance: 35 });
+    core.action('press', { cmd: 'forward' }, 3500);
+    let nextRefill = 3900;
+    const runs = [];
+    for (let t = 3550; t <= 11000; t += 50) {
+      if (t === 4000) core.action('pause', {}, t);
+      if (t === 4400) core.action('resume', {}, t);
+      const paused = t >= 4000 && t < 4400;
+      if (t >= nextRefill && !paused) {
+        core.action('press', { cmd: 'forward', seq: 1 }, t);
+        nextRefill = t + 400;
+      }
+      const deg = t < 4150 ? 0 : Math.min(72, (t - 4150) * 0.3);
+      const res = core.step({ nowMs: t, events: imuEvents(crawling(t, { deg })) });
+      runs.push({ ts: t, result: res });
+    }
+    expect(core.snapshot().heading).toBeCloseTo(72, 0);
+    expect(violationLogs(runs)).toEqual([]);
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+  });
+
+  test('IMU 断线恢复后开新 epoch：不用断线前样本作窗口参考，不误电', () => {
+    const core = calibrated({ reactionSec: 1, headingTolerance: 35 });
+    core.action('press', { cmd: 'forward' }, 3500);
+    let nextRefill = 3900;
+    const runs = [];
+    const gyroCrawl = (t, deg) => crawling(t, { deg, gyro: [0, 45, 0] });
+    for (let t = 3550; t <= 24500; t += 50) {
+      if (t >= nextRefill) {
+        core.action('press', { cmd: 'forward', seq: 1 }, t);
+        nextRefill = t + 400;
+      }
+      const res = core.step({ nowMs: t, events: imuEvents(gyroCrawl(t, (t - 3500) * 0.0015)) });
+      runs.push({ ts: t, result: res });
+    }
+    // IMU 断线：24500 后不再有 IMU 事件，26550 判定离线（断线前慢漂到约 31.5°）
+    core.action('press', { cmd: 'forward', seq: 1 }, 24900);
+    runs.push({ ts: 25500, result: core.step({ nowMs: 25500, events: [] }) });
+    core.action('press', { cmd: 'forward', seq: 1 }, 25900);
+    runs.push({ ts: 26550, result: core.step({ nowMs: 26550, events: [] }) });
+    expect(core.snapshot().sensorOnline).toBe(false);
+    // 恢复时航向 20°，随后 600ms 内转到 -10°
+    nextRefill = 26900;
+    for (let t = 27000; t <= 30000; t += 50) {
+      if (t >= nextRefill) {
+        core.action('press', { cmd: 'forward', seq: 1 }, t);
+        nextRefill = t + 400;
+      }
+      const deg = t < 27600 ? 20 - (t - 27000) * 0.05 : -10;
+      const res = core.step({ nowMs: t, events: imuEvents(gyroCrawl(t, deg)) });
+      runs.push({ ts: t, result: res });
+    }
+    expect(core.snapshot().heading).toBeCloseTo(-10, 0);
+    expect(violationLogs(runs)).toEqual([]);
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+  });
+
+  test('稀疏唤醒（按 nextWakeAtMs 调度、IMU 帧 500ms）下急转仍能判出 off-heading', () => {
+    const core = calibrated({ reactionSec: 3, headingTolerance: 35 });
+    const pressed = core.action('press', { cmd: 'forward' }, 3500);
+    let wake = pressed.nextWakeAtMs;
+    let nextImu = 4000;
+    let nextRefill = 3900;
+    const runs = [];
+    let frames = 0;
+    for (let guard = 0; guard < 200; guard += 1) {
+      const t = Math.min(nextImu, nextRefill, wake);
+      if (t > 12000) break;
+      while (t >= nextRefill) {
+        core.action('press', { cmd: 'forward', seq: 1 }, t);
+        nextRefill += 400;
+      }
+      const hasImu = t === nextImu;
+      if (hasImu) {
+        nextImu += 500;
+        frames += 1;
+      }
+      const deg = t < 7000 ? 0 : 50;
+      const res = core.step({ nowMs: t, events: hasImu ? imuEvents(crawling(t, { deg })) : [] });
+      runs.push({ ts: t, result: res });
+      wake = res.nextWakeAtMs;
+    }
+    expect(frames).toBe(17);
+    const logs = violationLogs(runs);
+    expect(logs).toHaveLength(1);
+    expect(logs[0].detail).toMatchObject({
+      reason: 'off-heading', refSource: 'window', windowMs: 3000, offHeadingCount: 1,
+    });
+    expect(logs[0].detail.headingDelta).toBeGreaterThan(35);
+    expect(effectsOf(runs, 'device.shock')).toHaveLength(1);
   });
 });
