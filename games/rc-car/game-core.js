@@ -14,7 +14,7 @@
 // accel int16×0.00478515625 m/s²，gyro int16×0.0625 °/s，小端十六进制。
 
 const GAME_ID = 'rc-car';
-const VERSION = '1.0.11';
+const VERSION = '1.0.12';
 const TITLE = '遥控车';
 
 const LOG_LIMIT = 20;
@@ -146,6 +146,53 @@ function round2(value) {
   if (!Number.isFinite(n)) return null;
   const rounded = Math.round(n * 100) / 100;
   return rounded === 0 ? 0 : rounded;
+}
+
+function round4(value) {
+  if (value == null) return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  const rounded = Math.round(n * 10000) / 10000;
+  return rounded === 0 ? 0 : rounded;
+}
+
+function roundVec4(value) {
+  if (!Array.isArray(value) || value.length < 3) return null;
+  const out = value.slice(0, 3).map(round4);
+  return out.every((n) => n != null) ? out : null;
+}
+
+function parseCalibVector(raw) {
+  if (!Array.isArray(raw) || raw.length !== 3) return null;
+  const nums = [];
+  for (const item of raw) {
+    if (typeof item !== 'number' || !Number.isFinite(item)) return null;
+    nums.push(item);
+  }
+  if (!(Math.hypot(nums[0], nums[1], nums[2]) > 0.5)) return null;
+  return normalize3(nums);
+}
+
+// 校验并规范化页面提供的上次校准数据（offer-saved-calib）
+function parseSavedCalibration(raw) {
+  if (!isPlainObject(raw) || raw.version !== 1) return null;
+  const savedAtMs = toFinite(raw.savedAtMs);
+  if (savedAtMs == null || savedAtMs <= 0) return null;
+  const accelStd = toFinite(raw.accelStd);
+  const gyroMean = toFinite(raw.gyroMean);
+  if (accelStd == null || accelStd < 0 || gyroMean == null || gyroMean < 0) return null;
+  const quatGravity = parseCalibVector(raw.quatGravity);
+  if (!quatGravity) return null;
+  const gravity = parseCalibVector(raw.gravity);
+  if (raw.gravity != null && !gravity) return null;
+  return {
+    version: 1,
+    savedAtMs,
+    quatGravity,
+    gravity,
+    accelStd: round4(accelStd),
+    gyroMean: round4(gyroMean),
+  };
 }
 
 function fmtFixed(value, digits = 1) {
@@ -482,8 +529,22 @@ class RcCarCore {
     if (!Number.isFinite(nowMs)) return this._fail('INVALID_TIME', 'nowMs 必须是有限数字');
     if (!this.rt.running) return this._fail('NOT_RUNNING', '游戏未运行');
     const data = isPlainObject(payload) ? payload : {};
+    // 页面已判定按键无效：只记日志，不建立指令、不改状态、不出 effects（暂停中也允许记录）
+    if (name === 'press-ignored') {
+      const ignoredCmd = String(data.cmd || '');
+      if (!CMD_SET.has(ignoredCmd)) return this._fail('INVALID_ACTION', '未知指令');
+      const rawReason = String(data.reason || 'blocked').trim() || 'blocked';
+      this._commandIgnored(nowMs, ignoredCmd, `ui-${rawReason}`);
+      return this._ok(nowMs);
+    }
     // 暂停中只接受松开，不接受方向键和手动电击
-    if (this.rt.paused && name !== 'release') return this._fail('PAUSED', '游戏已暂停');
+    if (this.rt.paused && name !== 'release') {
+      if (name === 'press') {
+        const pausedCmd = String(data.cmd || '');
+        if (CMD_SET.has(pausedCmd)) this._commandIgnored(nowMs, pausedCmd, 'paused');
+      }
+      return this._fail('PAUSED', '游戏已暂停');
+    }
     if (name === 'press') {
       const cmd = String(data.cmd || '');
       if (!CMD_SET.has(cmd)) return this._fail('INVALID_ACTION', '未知指令');
@@ -510,6 +571,10 @@ class RcCarCore {
       this._manualShock(nowMs);
     } else if (name === 'recalibrate') {
       this._recalibrate(nowMs);
+    } else if (name === 'offer-saved-calib') {
+      return this._offerSavedCalib(nowMs, data);
+    } else if (name === 'use-saved-calib') {
+      return this._useSavedCalib(nowMs);
     } else {
       return this._fail('UNKNOWN_ACTION', '未知操作');
     }
@@ -596,8 +661,15 @@ class RcCarCore {
       calibCountdownRemainMs: rt.phase === PHASE.COUNTDOWN
         ? Math.max(0, rt.calibCountdownEndMs - nowMs)
         : null,
+      calibRemainMs: rt.phase === PHASE.CALIBRATING ? Math.max(0, rt.calibEndMs - nowMs) : null,
+      calibTotalMs: rt.phase === PHASE.CALIBRATING ? Math.max(1, this.cfg.calibSec) * 1000 : null,
       calibInvalidTiltDeg: rt.calibInvalidTiltDeg == null ? null : round1(rt.calibInvalidTiltDeg),
       calibTiltOver: this._isCalibTiltOver(),
+      savedCalibAvailable: this.cfg.addonMode === 0 && !!rt.savedCalib,
+      savedCalibAtMs: rt.savedCalib ? rt.savedCalib.savedAtMs : null,
+      savedCalibBlockedReason: this.cfg.addonMode !== 0 ? 'addon' : null,
+      savedCalibRejected: !!rt.savedCalibRejected,
+      lastCalibration: this._lastCalibrationSnapshot(),
       stats: {
         commands: stats.commands,
         completed: stats.completed,
@@ -658,8 +730,21 @@ class RcCarCore {
       message,
       snapshot: this.snapshot(),
       effects: [],
-      logs: [],
+      logs: this._turnLogs.slice(),
       nextWakeAtMs: null,
+    };
+  }
+
+  _lastCalibrationSnapshot() {
+    const cal = this.rt.lastCalibration;
+    if (!cal) return null;
+    return {
+      version: cal.version,
+      savedAtMs: cal.savedAtMs,
+      quatGravity: cal.quatGravity ? cal.quatGravity.slice() : null,
+      gravity: cal.gravity ? cal.gravity.slice() : null,
+      accelStd: cal.accelStd,
+      gyroMean: cal.gyroMean,
     };
   }
 
@@ -706,6 +791,9 @@ class RcCarCore {
       recalibTiltSinceMs: null,
       hasImuDropout: false,
       calibRetries: 0,
+      savedCalib: null,
+      savedCalibRejected: false,
+      lastCalibration: null,
       calibAccel: [],
       calibAccelVecs: [],
       calibQuatGravityVecs: [],
@@ -1046,6 +1134,7 @@ class RcCarCore {
     const texts = {
       calibrating: '校准中，忽略方向指令',
       'wait-calib': '请先校准',
+      paused: '已暂停，忽略指令',
       'calib-tilt': '姿态与校准基准相差太大，请重新校准',
       'already-standing': '已处于直立姿态，忽略立起来指令',
       'already-prone': '已处于趴姿，忽略爬下指令',
@@ -1720,6 +1809,7 @@ class RcCarCore {
     rt.phase = PHASE.CALIBRATING;
     rt.calibCountdownEndMs = 0;
     rt.calibEndMs = nowMs + Math.max(1, this.cfg.calibSec) * 1000;
+    rt.savedCalibRejected = false;
     rt.motionSamples = []; // 倒计时/等待期间的动作不污染校准的动作检测窗口
     rt.calibAccel = [];
     rt.calibAccelVecs = [];
@@ -1766,7 +1856,6 @@ class RcCarCore {
 
   _finishCalibration(nowMs) {
     const rt = this.rt;
-    rt.calibDoneAtMs = nowMs;
     rt.baseline.accelStd = stdDev(rt.calibAccel);
     rt.baseline.gyroMean = rt.calibGyro.length ? mean(rt.calibGyro) : 0;
     if (rt.calibAccelVecs.length) {
@@ -1790,26 +1879,20 @@ class RcCarCore {
       rt.baseline.quatGravity = normalize3(rt.quatGravity);
     }
     if (rt.calibPressure.length) rt.baseline.pressure = mean(rt.calibPressure);
+    rt.lastCalibration = {
+      version: 1,
+      savedAtMs: nowMs,
+      quatGravity: roundVec4(rt.baseline.quatGravity),
+      gravity: roundVec4(rt.baseline.gravity),
+      accelStd: round4(rt.baseline.accelStd),
+      gyroMean: round4(rt.baseline.gyroMean),
+    };
     // 与 seed 锁存语义一致：校准完成时压力已在临界以上只锁存，等回落再重新武装
     if (this.cfg.addonMode === 2 && rt.pressure != null) {
       rt.edgingPhase = this._edgingPhaseFor(rt.pressure);
       if (rt.edgingPhase === 'EDGING') rt.edgingLatched = true;
     }
-    rt.calibAccel = [];
-    rt.calibAccelVecs = [];
-    rt.calibQuatGravityVecs = [];
-    rt.calibGyro = [];
-    rt.calibPressure = [];
-    if (rt.quat && !rt.headingLowReason) {
-      this._reanchorHeading(rt.quat);
-      rt.headingSamples = [{ ts: nowMs, raw: rt.headingRaw }];
-    }
-    rt.posture = POSTURE.PRONE;
-    rt.postureBrokenCooldownUntilMs = 0;
-    rt.phase = PHASE.STOPPED;
-    this._enterStopped(nowMs);
-    this._resetPressureWatch(nowMs);
-    this._emitPrompt('calib_done', nowMs);
+    this._completeCalibrationCommon(nowMs);
     this._log(
       'info',
       `校准完成（加速度基线 ${round1(rt.baseline.accelStd)}，角速度基线 ${round1(rt.baseline.gyroMean)}）`,
@@ -1825,6 +1908,34 @@ class RcCarCore {
         magAccuracy: rt.magAccuracy,
       },
     );
+    this._awaitPressureAfterCalib(nowMs);
+  }
+
+  // 校准完成（正常校准 / 复用上次校准）共用的收尾：清采样、重锚航向、进入 STOPPED、发 calib_done
+  _completeCalibrationCommon(nowMs, forceAnchor) {
+    const rt = this.rt;
+    rt.calibDoneAtMs = nowMs;
+    rt.calibAccel = [];
+    rt.calibAccelVecs = [];
+    rt.calibQuatGravityVecs = [];
+    rt.calibGyro = [];
+    rt.calibPressure = [];
+    rt.calibInvalidTiltDeg = null;
+    rt.savedCalibRejected = false;
+    if (rt.quat && (forceAnchor || !rt.headingLowReason)) {
+      this._reanchorHeading(rt.quat);
+      rt.headingSamples = [{ ts: nowMs, raw: rt.headingRaw }];
+    }
+    rt.posture = POSTURE.PRONE;
+    rt.postureBrokenCooldownUntilMs = 0;
+    this._enterStopped(nowMs);
+    this._resetPressureWatch(nowMs);
+    this._emitPrompt('calib_done', nowMs);
+  }
+
+  // 校准结束后附加规则仍无压力数据：进入等待补收状态
+  _awaitPressureAfterCalib(nowMs) {
+    const rt = this.rt;
     if (this.cfg.addonMode !== 0 && !rt.hasPressure) {
       rt.pressurePending = true;
       rt.sensorWaitUntilMs = nowMs + SENSOR_WAIT_MS;
@@ -2430,6 +2541,7 @@ class RcCarCore {
     rt.calibEndMs = 0;
     rt.calibCountdownEndMs = 0;
     rt.calibInvalidTiltDeg = round1(tiltDeg);
+    rt.savedCalibRejected = false;
     rt.recalibTiltSinceMs = null;
     rt.stoppedAtMs = 0;
     rt.stopCheckAtMs = 0;
@@ -2664,6 +2776,96 @@ class RcCarCore {
     return true;
   }
 
+  // 页面提供上次校准数据：只在等待校准阶段接受，校验失败返回 INVALID_ACTION
+  _offerSavedCalib(nowMs, data) {
+    const rt = this.rt;
+    if (rt.phase !== PHASE.WAIT_CALIB) {
+      return this._fail('INVALID_STATE', '只能在等待校准阶段提供上次校准');
+    }
+    const calib = parseSavedCalibration(data.calibration);
+    if (!calib) return this._fail('INVALID_ACTION', '校准数据不合法');
+    rt.savedCalib = calib;
+    rt.savedCalibRejected = false;
+    this._log('info', '已收到上次校准数据', nowMs, {
+      event: 'calibration',
+      action: 'offer',
+      savedAtMs: calib.savedAtMs,
+    });
+    return this._ok(nowMs);
+  }
+
+  // 复用上次校准：附加规则开启、姿态数据不新鲜/有突跳、或姿态与保存基准夹角超过趴姿阈值都拒绝
+  _useSavedCalib(nowMs) {
+    const rt = this.rt;
+    if (rt.phase !== PHASE.WAIT_CALIB) {
+      return this._fail('INVALID_STATE', '只能在等待校准阶段使用上次校准');
+    }
+    if (this.cfg.addonMode !== 0) {
+      return this._fail('INVALID_STATE', '附加规则开启时需要重新校准');
+    }
+    const saved = rt.savedCalib;
+    if (!saved) return this._fail('INVALID_ACTION', '没有可用的上次校准');
+    if (!saved.quatGravity) return this._fail('INVALID_ACTION', '校准数据缺少姿态基准，请重新校准');
+    if (!rt.sensorOnline) {
+      this._log('warn', '姿态数据未就绪，请稍候再试', nowMs, {
+        event: 'calibration',
+        action: 'reuse-rejected',
+        reason: 'imu-not-ready',
+        sensorOnline: false,
+      });
+      return this._fail('INVALID_STATE', 'IMU 尚未就绪');
+    }
+    // 姿态数据须新鲜且无待确认突跳，避免把 IMU 断线前/旧帧姿态当成当前姿态
+    const quatAgeMs = rt.lastQuatAtMs > 0 ? nowMs - rt.lastQuatAtMs : null;
+    const fresh = quatAgeMs != null && quatAgeMs <= 300;
+    const hasQuatGravity = !!rt.quatGravity && !!rt.lastQuatGravity;
+    const jumpDeg = hasQuatGravity ? vecAngleDeg(rt.quatGravity, rt.lastQuatGravity) : 0;
+    if (!fresh || !rt.quat || !hasQuatGravity || jumpDeg >= 5) {
+      this._log('warn', '姿态数据未就绪，请稍候再试', nowMs, {
+        event: 'calibration',
+        action: 'reuse-rejected',
+        reason: 'imu-not-ready',
+        quatAgeMs: quatAgeMs == null ? null : Math.max(0, Math.round(quatAgeMs)),
+        jumpDeg: round2(jumpDeg),
+      });
+      return this._ok(nowMs);
+    }
+    const confirmedDeg = vecAngleDeg(rt.quatGravity, saved.quatGravity);
+    const candidateDeg = vecAngleDeg(rt.lastQuatGravity, saved.quatGravity);
+    const tiltDeg = Math.max(confirmedDeg, candidateDeg);
+    const threshold = Math.min(this.cfg.standAngleDeg - 10, this.cfg.proneAngleDeg + 20);
+    if (tiltDeg > threshold) {
+      rt.savedCalibRejected = true;
+      this._log('warn', `当前姿态和上次校准不一致（${fmtFixed(tiltDeg, 1)}°），请重新校准`, nowMs, {
+        event: 'calibration',
+        action: 'reuse-rejected',
+        reason: 'posture-mismatch',
+        tiltDeg: round2(tiltDeg),
+        thresholdDeg: round2(threshold),
+        savedAtMs: saved.savedAtMs,
+      });
+      return this._ok(nowMs);
+    }
+    rt.baseline.quatGravity = saved.quatGravity.slice();
+    rt.baseline.gravity = saved.gravity ? saved.gravity.slice() : null;
+    rt.baseline.accelStd = saved.accelStd;
+    rt.baseline.gyroMean = saved.gyroMean;
+    this._clearPressureBaseline();
+    if (this.cfg.addonMode === 2 && rt.pressure != null) {
+      rt.edgingPhase = this._edgingPhaseFor(rt.pressure);
+      if (rt.edgingPhase === 'EDGING') rt.edgingLatched = true;
+    }
+    this._completeCalibrationCommon(nowMs, true);
+    this._log('info', '已使用上次校准', nowMs, {
+      event: 'calibration',
+      action: 'reuse',
+      savedAtMs: saved.savedAtMs,
+      tiltDeg: round2(tiltDeg),
+    });
+    this._awaitPressureAfterCalib(nowMs);
+    return this._ok(nowMs);
+  }
+
   // 回到校准阶段：不计违规，当前指令直接丢弃（不计完成）
   _recalibrate(nowMs) {
     const rt = this.rt;
@@ -2699,6 +2901,7 @@ class RcCarCore {
     rt.headingLowReason = rt.magAccuracy != null && rt.magAccuracy < MAG_ACCURACY_MIN_OK ? 'mag' : '';
     rt.headingLowHealthReason = rt.headingLowReason;
     rt.calibInvalidTiltDeg = null;
+    rt.savedCalibRejected = false;
     rt.recalibTiltSinceMs = null;
     rt.stoppedAtMs = 0;
     rt.stopCheckAtMs = 0;
