@@ -4,7 +4,7 @@
   'use strict';
 
   function L() { return (typeof GameI18n !== 'undefined' && GameI18n.t) ? GameI18n.t : function (zh) { return zh; }; }
-  function t(zh) { return L()(zh); }
+  function t(zh, vars) { return L()(zh, vars); }
   function $(sel) { return document.querySelector(sel); }
   function $$(sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); }
   function clamp(v, min, max) { return Math.min(max, Math.max(min, v)); }
@@ -29,7 +29,7 @@
   var CMD_GLYPH = { forward: '▲', backward: '▼', left: '◀', right: '▶', stand: '⤒', prone: '⤓' };
   var POSTURE_CMDS = { stand: true, prone: true };
   var POSTURE_LABEL = { prone: '趴姿', standing: '直立' };
-  var PHASE_LABEL = { CALIBRATING: '校准中', STOPPED: '待命', MOVING: '移动中', TURNING: '转向中', POSTURE: '起趴中' };
+  var PHASE_LABEL = { WAIT_CALIB: '等待校准', COUNTDOWN: '校准倒计时', CALIBRATING: '校准中', STOPPED: '待命', MOVING: '移动中', TURNING: '转向中', POSTURE: '起趴中' };
   var PROMPT_TEXT = {
     calib_start: '校准开始：保持不动',
     calib_done: '校准完成',
@@ -465,7 +465,7 @@
         var tone = 'ok';
         if (s.ended || !s.running) tone = 'warn';
         else if (s.command && s.command.status === 'violating') tone = 'danger';
-        else if (s.phase === 'CALIBRATING' || s.paused) tone = 'warn';
+        else if (s.phase === 'CALIBRATING' || s.phase === 'WAIT_CALIB' || s.phase === 'COUNTDOWN' || s.paused) tone = 'warn';
         pill.setAttribute('data-tone', tone);
       }
     }
@@ -544,6 +544,12 @@
     var warn = $('#addonWarn');
     if (warn) warn.classList.toggle('show', addon.state === 'no-sensor');
   }
+  function countdownText(s, extraMs) {
+    var remain = Math.max(0, (Number(s.calibCountdownRemainMs) || 0) - (extraMs || 0));
+    var sec = Math.max(1, Math.ceil(remain / 1000));
+    return t('{n} 秒后开始校准，请趴好别动', { n: sec });
+  }
+
   function renderPrompt(s) {
     var banner = $('#promptBanner');
     var text = $('#promptText');
@@ -551,6 +557,12 @@
     if (!s) msg = t('等待宿主连接');
     else if (s.ended) msg = t('游戏结束') + ' · ' + t(END_LABEL[s.endReason] || '已停止');
     else if (s.paused) msg = t('已暂停');
+    else if (s.phase === 'WAIT_CALIB') {
+      msg = s.calibInvalidTiltDeg != null
+        ? t('姿态和校准时相差太大（{deg}°），请趴好后重新校准', { deg: fmtNum(s.calibInvalidTiltDeg, 1) })
+        : t('B 手和膝盖着地趴好，DAN01 绑紧在后腰或背上，准备好后点「开始校准」');
+    }
+    else if (s.phase === 'COUNTDOWN') msg = countdownText(s, 0);
     else if (s.phase === 'CALIBRATING') msg = t(s.calibRetries > 0 ? '检测到移动，重新校准' : '校准中');
     else if (s.prompt && PROMPT_TEXT[s.prompt.key]) msg = t(PROMPT_TEXT[s.prompt.key]);
     else msg = t('等待指令');
@@ -668,7 +680,7 @@
 
   function isCmdAllowed(cmd, s) {
     if (!s || !s.running || s.ended) return false;
-    if (s.phase === 'CALIBRATING' || s.paused) return false;
+    if (s.phase === 'CALIBRATING' || s.phase === 'WAIT_CALIB' || s.phase === 'COUNTDOWN' || s.paused) return false;
     var posture = s.posture === 'standing' ? 'standing' : 'prone';
     var curCmd = s.command && s.command.cmd ? String(s.command.cmd) : '';
     if ((cmd === 'forward' || cmd === 'backward') && posture === 'standing') return false;
@@ -741,6 +753,13 @@
     send('release', { cmd: cmd });
   }
 
+  function isShockBlocked(s) {
+    if (!s) return false;
+    if (s.phase === 'WAIT_CALIB' || s.phase === 'COUNTDOWN' || s.phase === 'CALIBRATING') return true;
+    if (s.calibTiltOver) return true;
+    return Number(s.tiltDeg) > 120;
+  }
+
   function updateControls(s) {
     var can = !!bridge && authorized;
     var running = !!s && !!s.running && !s.ended;
@@ -752,7 +771,7 @@
     var shock = $('#shockBtn');
     if (shock) {
       var readyAt = Number(s && s.manualShockReadyAtMs) || 0;
-      shock.disabled = !can || !running || Date.now() < readyAt;
+      shock.disabled = !can || !running || isShockBlocked(s) || Date.now() < readyAt;
     }
     var pause = $('#pauseBtn');
     if (pause) {
@@ -760,7 +779,10 @@
       pause.textContent = t(s && s.paused ? '继续' : '暂停');
     }
     var recal = $('#recalBtn');
-    if (recal) recal.disabled = !can || !running;
+    if (recal) {
+      recal.disabled = !can || !running;
+      recal.textContent = t(s && s.phase === 'WAIT_CALIB' ? '开始校准' : '重新校准');
+    }
     var stopBtn = $('#stopBtn');
     if (stopBtn) {
       stopBtn.disabled = !can || !running;
@@ -780,13 +802,17 @@
     if (tileElapsed) tileElapsed.textContent = fmtDuration(elapsed);
     var tileRemain = $('#tileRemain');
     if (tileRemain) tileRemain.textContent = s.remainingMs == null ? t('无限') : fmtDuration(Math.max(0, Number(s.remainingMs) - extra));
+    if (s.running && !s.paused && s.phase === 'COUNTDOWN') {
+      var pt = $('#promptText');
+      if (pt) pt.textContent = countdownText(s, extra);
+    }
     renderCompass(s);
     var readyAt = Number(s.manualShockReadyAtMs) || 0;
     var left = Math.max(0, readyAt - now);
     var val = $('#shockValue');
     if (val) val.setAttribute('stroke-dashoffset', (SHOCK_C * (1 - clamp(left / 1000, 0, 1))).toFixed(2));
     var shock = $('#shockBtn');
-    if (shock && s.running && !s.ended) shock.disabled = !(bridge && authorized) || left > 0;
+    if (shock && s.running && !s.ended) shock.disabled = !(bridge && authorized) || left > 0 || isShockBlocked(s);
   }
   function bindControls() {
     $$('[data-cmd]').forEach(function (btn) {

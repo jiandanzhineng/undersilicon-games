@@ -121,8 +121,10 @@ function promptsOf(runs, fromSeq = 0) {
 }
 
 function calibrated(params, options = {}) {
-  const core = new RcCarCore({ params: params || {} });
+  // 1.0.11 起开局停在 WAIT_CALIB；这里默认倒计时 0 秒并立即点开始校准，保持原测试的校准时间线
+  const core = new RcCarCore({ params: { calibCountdownSec: 0, ...(params || {}) } });
   core.start(0);
+  core.action('recalibrate', {}, 0);
   const pressure = options.pressure == null ? null : options.pressure;
   stepLoop(core, 50, CALIB_END_MS, () => still({ pressure }));
   return core;
@@ -164,17 +166,25 @@ describe('姿态解码与转角（纯函数）', () => {
 // ---- 开局与校准 ----
 
 describe('开局与校准', () => {
-  test('start 下发 imu 上报间隔与 shock-stop，校准结束进入 STOPPED', () => {
-    const core = new RcCarCore();
+  test('start 下发 imu 上报间隔与 shock-stop，停在 WAIT_CALIB 等开始校准，校准结束进入 STOPPED', () => {
+    const core = new RcCarCore({ params: { calibCountdownSec: 0 } });
     const started = core.start(0);
     expect(started.ok).toBe(true);
     expect(started.effects).toEqual([
       { type: 'device.set-report-delay', role: 'imu', ms: 50 },
       { type: 'device.shock-stop', role: 'punish' },
     ]);
-    expect(started.snapshot.phase).toBe('CALIBRATING');
-    expect(started.snapshot.prompt).toEqual({ key: 'calib_start', seq: 1 });
-    const runs = stepLoop(core, 50, CALIB_END_MS, () => still());
+    // 1.0.11：start 后不自动校准、不发 calib_start，等 B 端点开始校准
+    expect(started.snapshot.phase).toBe('WAIT_CALIB');
+    expect(started.snapshot.prompt).toBeNull();
+    const waiting = stepLoop(core, 50, 2000, () => still());
+    expect(core.snapshot().phase).toBe('WAIT_CALIB');
+    expect(effectsOf(waiting, 'device.shock')).toEqual([]);
+    expect(core.snapshot().stats.violations).toBe(0);
+    const recal = core.action('recalibrate', {}, 2050);
+    expect(recal.snapshot.phase).toBe('CALIBRATING');
+    expect(recal.snapshot.prompt).toEqual({ key: 'calib_start', seq: 1 });
+    const runs = stepLoop(core, 2100, 5050, () => still());
     const snap = runs[runs.length - 1].result.snapshot;
     expect(snap.phase).toBe('STOPPED');
     expect(snap.prompt.key).toBe('calib_done');
@@ -185,8 +195,9 @@ describe('开局与校准', () => {
   });
 
   test('校准期间有动作：不判违规，重新校准并再次提示保持不动', () => {
-    const core = new RcCarCore();
+    const core = new RcCarCore({ params: { calibCountdownSec: 0 } });
     core.start(0);
+    core.action('recalibrate', {}, 0);
     core.step({ nowMs: 1, events: [...imuEvents(crawling(1)), prop('pressure', 2, true)] });
     stepLoop(core, 50, CALIB_END_MS, (t) => crawling(t, { pressure: 2 }));
     let snap = core.snapshot();
@@ -504,10 +515,14 @@ describe('IMU 断线与唤醒', () => {
   });
 
   test('nextWakeAtMs 指向最近的截止时间，暂停时为 null', () => {
-    const core = new RcCarCore();
+    const core = new RcCarCore({ params: { calibCountdownSec: 0 } });
     const started = core.start(0);
-    expect(started.nextWakeAtMs).toBe(CALIB_END_MS);
-    stepLoop(core, 50, CALIB_END_MS, () => still());
+    // WAIT_CALIB 没有校准截止时间，只有游戏结束时间（默认 15 分钟）
+    expect(started.nextWakeAtMs).toBe(15 * 60000);
+    core.action('recalibrate', {}, 0);
+    expect(core.snapshot().phase).toBe('CALIBRATING');
+    expect(core.step({ nowMs: 50, events: [] }).nextWakeAtMs).toBe(CALIB_END_MS);
+    stepLoop(core, 100, CALIB_END_MS, () => still());
     const pressed = core.action('press', { cmd: 'forward' }, 3500);
     // 按住重发超时 3500+1200 比反应截止 6500 更早
     expect(pressed.nextWakeAtMs).toBe(4700);
@@ -630,6 +645,7 @@ describe('参数', () => {
       reactionSec: 3,
       turnDeg: 20,
       calibSec: 3,
+      calibCountdownSec: 5,
       voiceEnabled: true,
       motionAccelStd: 0.15,
       motionGyroDps: 20,
@@ -711,7 +727,7 @@ describe('gameCoreResolver 加载', () => {
   test('按真实包 manifest 加载 rc-car 核心（与双端宿主相同的构造函数识别）', () => {
     const core = createCore('rc-car');
     expect(core.snapshot().gameId).toBe('rc-car');
-    expect(core.start(0).snapshot.phase).toBe('CALIBRATING');
+    expect(core.start(0).snapshot.phase).toBe('WAIT_CALIB');
   });
 
   testHost('PC 宿主按包内 manifest 加载 rc-car 核心并实例化', () => {
@@ -756,7 +772,7 @@ describe('gameCoreResolver 加载', () => {
     expect(core.snapshot().gameId).toBe('rc-car');
     const started = core.start(0);
     expect(started.ok).toBe(true);
-    expect(started.snapshot.phase).toBe('CALIBRATING');
+    expect(started.snapshot.phase).toBe('WAIT_CALIB');
   });
 
   // 真实游戏包由页面子任务并行编写：文件可能还没写完（manifest 不完整/JSON 非法），
@@ -857,8 +873,9 @@ describe('评审修复', () => {
   });
 
   test('校准期间按方向键被忽略，校准照常完成', () => {
-    const core = new RcCarCore();
+    const core = new RcCarCore({ params: { calibCountdownSec: 0 } });
     core.start(0);
+    core.action('recalibrate', {}, 0);
     stepLoop(core, 50, 1000, () => still());
     const res = core.action('press', { cmd: 'left' }, 1050);
     expect(res.ok).toBe(true);
@@ -869,8 +886,9 @@ describe('评审修复', () => {
   });
 
   test('校准期间 IMU 断线：顺延到恢复后再采满 calibSec', () => {
-    const core = new RcCarCore();
+    const core = new RcCarCore({ params: { calibCountdownSec: 0 } });
     core.start(0);
+    core.action('recalibrate', {}, 0);
     stepLoop(core, 50, 300, () => still());
     stepLoop(core, 350, 3000, () => null); // 断线
     expect(core.snapshot().sensorOnline).toBe(false);
@@ -1002,6 +1020,12 @@ describe('v1.0.2 起趴姿态、动作限制与急停', () => {
     }
     expect(byKey.motionAccelStd).toMatchObject({ default: 0.15, min: 0.05, max: 5, step: 0.05, group: 'difficulty' });
     expect(byKey.postureSec).toMatchObject({ default: 4, min: 1, max: 15, step: 0.5, unit: '秒', group: 'difficulty', label: '起趴时限' });
+    expect(byKey.calibCountdownSec).toMatchObject({
+      default: 5, min: 0, max: 15, step: 1, unit: '秒', group: 'core', label: '校准倒计时',
+    });
+    expect(coreByKey.calibCountdownSec).toMatchObject({
+      default: 5, min: 0, max: 15, step: 1, group: 'core', label: '校准倒计时',
+    });
     expect(byKey.standAngleDeg).toMatchObject({ default: 55, min: 35, max: 85, step: 1, unit: '°', group: 'difficulty', label: '直立判定角' });
     expect(byKey.proneAngleDeg).toMatchObject({ default: 25, min: 10, max: 45, step: 1, unit: '°', group: 'difficulty', label: '趴下判定角' });
     expect(manifest.i18n.en.params).toMatchObject({
@@ -1135,8 +1159,9 @@ describe('v1.0.2 起趴姿态、动作限制与急停', () => {
   });
 
   test('校准结束尚无 accel 时在首个非空 accel 补记基线；重新校准重置为 prone', () => {
-    const core = new RcCarCore({ params: { calibSec: 2 } });
+    const core = new RcCarCore({ params: { calibSec: 2, calibCountdownSec: 0 } });
     core.start(0);
+    core.action('recalibrate', {}, 0);
     // 校准期只送 quat + gyro（无 accel）
     for (let t = 50; t <= 2000; t += 50) {
       core.step({ nowMs: t, events: [prop('quat', quatHex(0)), prop('gyro', vecHex([0, 0, 0.1], GYRO_SCALE))] });
@@ -1174,11 +1199,12 @@ describe('v1.0.2 起趴姿态、动作限制与急停', () => {
       (c) => { c.start(0); c.pause(500); },
       (c) => {
         c.start(0);
+        c.action('recalibrate', {}, 0);
         stepLoop(c, 50, CALIB_END_MS, () => still());
         c.action('press', { cmd: 'stand' }, 3200);
       },
     ]) {
-      const core = new RcCarCore();
+      const core = new RcCarCore({ params: { calibCountdownSec: 0 } });
       setup(core);
       const res = core.action('stop', {}, 4000);
       expect(res.ok).toBe(true);
@@ -1213,7 +1239,12 @@ describe('v1.0.2 起趴姿态、动作限制与急停', () => {
       '立起来': 'Stand up',
       '爬下': 'Get down',
       '急停': 'E-Stop',
+      '等待校准': 'Waiting for calibration',
+      '开始校准': 'Start calibration',
+      '请先校准': 'Calibrate first',
+      '{n} 秒后开始校准，请趴好别动': 'Calibration starts in {n}s. Get down and hold still.',
     });
+    expect(html).toContain('"key": "calibCountdownSec"');
   });
 
   test('game.js 运行时交互：A/B 两端急停与 Escape、起趴点按 E/C、直立锁前后键、姿态倾角渲染', () => {
@@ -1370,6 +1401,47 @@ describe('v1.0.2 起趴姿态、动作限制与急停', () => {
 
     remoteApp.keyDown('Escape');
     expect(remoteApp.sent[remoteApp.sent.length - 1]).toEqual({ action: 'stop', payload: {} });
+
+    // 3) v1.0.11：远程端在 WAIT_CALIB 也能看到并点到「开始校准」，倒计时与基准失效提示可见
+    remoteApp.push({ authorized: true }, {
+      running: true, ended: false, paused: false, phase: 'WAIT_CALIB', posture: 'prone',
+      tiltDeg: 0, startedAtMs: 300, calibInvalidTiltDeg: null,
+    });
+    expect(remoteApp.elements.get('#recalBtn').disabled).toBe(false);
+    expect(remoteApp.elements.get('#recalBtn').textContent).toBe('开始校准');
+    expect(remoteApp.elements.get('#phaseText').textContent).toBe('等待校准');
+    expect(remoteApp.elements.get('#promptText').textContent).toContain('准备好后点「开始校准」');
+    expect(remoteApp.cmdByName.forward.disabled).toBe(true);
+    expect(remoteApp.cmdByName.stand.disabled).toBe(true);
+    expect(remoteApp.elements.get('#shockBtn').disabled).toBe(true);
+    remoteApp.elements.get('#recalBtn').click();
+    expect(remoteApp.sent[remoteApp.sent.length - 1]).toEqual({ action: 'recalibrate', payload: {} });
+
+    remoteApp.push({ authorized: true }, {
+      running: true, ended: false, paused: false, phase: 'COUNTDOWN', posture: 'prone',
+      tiltDeg: 0, startedAtMs: 300, calibCountdownRemainMs: 4200,
+    });
+    expect(remoteApp.elements.get('#recalBtn').textContent).toBe('重新校准');
+    expect(remoteApp.elements.get('#promptText').textContent).toContain('秒后开始校准');
+    expect(remoteApp.cmdByName.forward.disabled).toBe(true);
+
+    remoteApp.push({ authorized: true }, {
+      running: true, ended: false, paused: false, phase: 'WAIT_CALIB', posture: 'prone',
+      tiltDeg: 0, startedAtMs: 300, calibInvalidTiltDeg: 167.2,
+    });
+    expect(remoteApp.elements.get('#promptText').textContent).toContain('姿态和校准时相差太大');
+
+    // 倾角与基准相差过大（含未满 1 秒）时电击按钮禁用
+    remoteApp.push({ authorized: true }, {
+      running: true, ended: false, paused: false, phase: 'STOPPED', posture: 'prone',
+      tiltDeg: 0, startedAtMs: 300, calibTiltOver: true,
+    });
+    expect(remoteApp.elements.get('#shockBtn').disabled).toBe(true);
+    remoteApp.push({ authorized: true }, {
+      running: true, ended: false, paused: false, phase: 'STOPPED', posture: 'prone',
+      tiltDeg: 167.1, startedAtMs: 300, calibTiltOver: false,
+    });
+    expect(remoteApp.elements.get('#shockBtn').disabled).toBe(true);
   });
 });
 
@@ -1608,8 +1680,9 @@ describe('v1.0.7 航向漂移修复、四元数倾角与低磁精度禁电', () 
   test('直线爬行周期性 roll/pitch 摆动 + 强线性加速度：不累积漂移、不误判 off-heading 或 posture-broken', () => {
     const { quatMul, quatConj, rotateVec } = require('../games/rc-car/game-core');
     const mount = eulerZyxQuat(35, 22, -48);
-    const core = new RcCarCore({ params: { calibSec: 2, reactionSec: 3, headingTolerance: 35 } });
+    const core = new RcCarCore({ params: { calibSec: 2, calibCountdownSec: 0, reactionSec: 3, headingTolerance: 35 } });
     core.start(0);
+    core.action('recalibrate', {}, 0);
     const baseGravity = rotateVec(quatConj(mount), [0, 0, 9.8]);
     for (let t = 50; t <= 2000; t += 50) {
       core.step({
@@ -1941,7 +2014,7 @@ describe('v1.0.8 诊断日志与传感器健康', () => {
 
   test('开局与校准 info 日志带配置摘要与各项基线 detail', () => {
     const core = new RcCarCore({
-      params: { addonMode: 1, shockVoltage: 10, voltageStep: 5, maxVoltage: 40, reactionSec: 2, calibSec: 3 },
+      params: { addonMode: 1, shockVoltage: 10, voltageStep: 5, maxVoltage: 40, reactionSec: 2, calibSec: 3, calibCountdownSec: 0 },
     });
     const started = core.start(0);
     const startLog = started.logs.find((row) => row.detail && row.detail.event === 'start');
@@ -1950,8 +2023,10 @@ describe('v1.0.8 诊断日志与传感器健康', () => {
     expect(startLog.message).toContain('附加规则 提肛');
     expect(startLog.detail).toMatchObject({
       event: 'start', addonMode: 1, shockVoltage: 10, voltageStep: 5, maxVoltage: 40,
-      maxLevel: 7, reactionSec: 2, turnDeg: 20, calibSec: 3, shockDurationMs: 1000, escalation: true,
+      maxLevel: 7, reactionSec: 2, turnDeg: 20, calibSec: 3, calibCountdownSec: 0,
+      shockDurationMs: 1000, escalation: true,
     });
+    core.action('recalibrate', {}, 0);
     let calibLog = null;
     for (let t = 50; t <= CALIB_END_MS; t += 50) {
       const res = core.step({
@@ -2302,8 +2377,9 @@ describe('v1.0.8 诊断日志与传感器健康', () => {
   });
 
   test('校准阶段不检查压力读数卡死，校准完成后重新计时', () => {
-    const core = new RcCarCore({ params: { addonMode: 2, calibSec: 10, edgingMid: 8, edgingCritical: 15 } });
+    const core = new RcCarCore({ params: { addonMode: 2, calibSec: 10, calibCountdownSec: 0, edgingMid: 8, edgingCritical: 15 } });
     core.start(0);
+    core.action('recalibrate', {}, 0);
     const calibLogs = [];
     for (let t = 50; t <= 10000; t += 50) {
       const res = core.step({ nowMs: t, events: imuEvents(still({ pressure: 5 })) });
@@ -2439,8 +2515,9 @@ describe('v1.0.9 判定通过与状态日志', () => {
   });
 
   test('command 忽略日志：校准中/姿态不符写 info，同类 2 秒限一次并带 skipped', () => {
-    const core = new RcCarCore({ params: { calibSec: 5 } });
+    const core = new RcCarCore({ params: { calibSec: 5, calibCountdownSec: 0 } });
     core.start(0);
+    core.action('recalibrate', {}, 0);
     const first = core.action('press', { cmd: 'forward' }, 500);
     expect(first.logs).toHaveLength(1);
     expect(first.logs[0]).toMatchObject({ level: 'info', message: '校准中，忽略方向指令' });
@@ -2511,10 +2588,11 @@ describe('v1.0.9 判定通过与状态日志', () => {
   });
 
   test('持续按住转向 60 秒：info 日志总量不超过约 60 条/分钟（违规除外）', () => {
-    const core = new RcCarCore({ params: { reactionSec: 1, turnDeg: 20, durationMin: 0 } });
+    const core = new RcCarCore({ params: { reactionSec: 1, turnDeg: 20, durationMin: 0, calibCountdownSec: 0 } });
     const logs = [];
     const collect = (res) => { logs.push(...(res.logs || [])); };
     collect(core.start(0));
+    collect(core.action('recalibrate', {}, 0));
     let nextPressAt = 4000;
     for (let t = 50; t <= 60000; t += 50) {
       if (t >= 4000 && t >= nextPressAt) {
@@ -2767,5 +2845,326 @@ describe('v1.0.10 off-heading 滑动窗口判定', () => {
     });
     expect(logs[0].detail.headingDelta).toBeGreaterThan(35);
     expect(effectsOf(runs, 'device.shock')).toHaveLength(1);
+  });
+});
+
+// ---- v1.0.11：主动开始校准、校准倒计时、姿态基准失效保护 ----
+
+describe('v1.0.11 主动校准、倒计时与基准失效保护', () => {
+  function logsOf(runs) {
+    const out = [];
+    for (const run of runs) out.push(...(run.result.logs || []));
+    return out;
+  }
+
+  test('start 后停在 WAIT_CALIB：不判定不电击、不发 calib_start', () => {
+    const core = new RcCarCore();
+    const started = core.start(0);
+    expect(started.snapshot.phase).toBe('WAIT_CALIB');
+    expect(started.snapshot.prompt).toBeNull();
+    expect(started.snapshot.calibCountdownRemainMs).toBeNull();
+    expect(started.snapshot.calibInvalidTiltDeg).toBeNull();
+    const runs = stepLoop(core, 50, 5000, () => still());
+    const snap = core.snapshot();
+    expect(snap.phase).toBe('WAIT_CALIB');
+    expect(snap.stats.shocks).toBe(0);
+    expect(snap.stats.violations).toBe(0);
+    expect(snap.prompt).toBeNull();
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+    // 等待期间把腕带戴好（倾角大幅变化）也不判 posture-broken、不触发基准失效
+    const tilted = stepTilted(core, 5050, 8000, () => tiltedSample(167));
+    expect(core.snapshot().phase).toBe('WAIT_CALIB');
+    expect(effectsOf(tilted, 'device.shock')).toEqual([]);
+  });
+
+  test('WAIT_CALIB 时方向键与起趴键都按 wait-calib 忽略（提示请先校准）', () => {
+    const core = new RcCarCore();
+    core.start(0);
+    stepLoop(core, 50, 500, () => still());
+    const res = core.action('press', { cmd: 'forward' }, 550);
+    expect(res.ok).toBe(true);
+    expect(res.snapshot.command).toBeNull();
+    expect(res.snapshot.phase).toBe('WAIT_CALIB');
+    expect(res.snapshot.stats.commands).toBe(0);
+    const log = res.logs.find((row) => row.detail && row.detail.event === 'command');
+    expect(log).toMatchObject({ level: 'info', message: '请先校准' });
+    expect(log.detail).toMatchObject({
+      event: 'command', action: 'ignore', cmd: 'forward', reason: 'wait-calib', phase: 'WAIT_CALIB',
+    });
+    for (const cmd of ['stand', 'prone', 'left']) {
+      const r = core.action('press', { cmd }, 560);
+      expect(r.snapshot.command).toBeNull();
+      expect(r.snapshot.stats.commands).toBe(0);
+    }
+    expect(core.snapshot().stats.shocks).toBe(0);
+  });
+
+  test('recalibrate 先倒计时 5 秒：倒计时期间不采样、动不重启，结束后才 calib_start 并校准', () => {
+    const core = new RcCarCore();
+    core.start(0);
+    stepLoop(core, 50, 1000, () => still());
+    const recal = core.action('recalibrate', {}, 1000);
+    expect(recal.snapshot.phase).toBe('COUNTDOWN');
+    expect(recal.snapshot.calibCountdownRemainMs).toBe(5000);
+    expect(recal.snapshot.prompt).toBeNull();
+    const countdownLog = recal.logs.find((row) => row.detail && row.detail.action === 'countdown');
+    expect(countdownLog).toMatchObject({ level: 'info' });
+    expect(countdownLog.detail).toMatchObject({
+      event: 'calibration', action: 'countdown', countdownSec: 5, countdownEndMs: 6000,
+    });
+    // 倒计时期间大幅动作：不采样、不重启、不电
+    const moveRuns = stepLoop(core, 1050, 3500, (t) => crawling(t));
+    expect(core.snapshot().phase).toBe('COUNTDOWN');
+    expect(core.snapshot().calibRetries).toBe(0);
+    expect(core.snapshot().prompt).toBeNull();
+    expect(effectsOf(moveRuns, 'device.shock')).toEqual([]);
+    stepLoop(core, 3550, 5950, () => still());
+    expect(core.snapshot().phase).toBe('COUNTDOWN');
+    const atEnd = core.step({ nowMs: 6000, events: imuEvents(still()) });
+    expect(atEnd.snapshot.phase).toBe('CALIBRATING');
+    expect(atEnd.snapshot.prompt).toEqual({ key: 'calib_start', seq: 1 });
+    expect(atEnd.snapshot.calibCountdownRemainMs).toBeNull();
+    // 倒计时期间的动作不污染校准动作窗口
+    expect(atEnd.snapshot.calibRetries).toBe(0);
+    stepLoop(core, 6050, 8950, () => still());
+    expect(core.snapshot().phase).toBe('CALIBRATING');
+    stepLoop(core, 9000, 9050, () => still());
+    const snap = core.snapshot();
+    expect(snap.phase).toBe('STOPPED');
+    expect(snap.prompt.key).toBe('calib_done');
+    expect(snap.stats.shocks).toBe(0);
+    expect(snap.stats.violations).toBe(0);
+  });
+
+  test('倒计时期间暂停：继续后重新倒计时', () => {
+    const core = new RcCarCore();
+    core.start(0);
+    core.action('recalibrate', {}, 1000);
+    stepLoop(core, 1050, 2000, () => still());
+    core.pause(2000);
+    const pausedRuns = stepLoop(core, 2050, 8000, () => still());
+    expect(core.snapshot().phase).toBe('COUNTDOWN');
+    expect(effectsOf(pausedRuns, 'device.shock')).toEqual([]);
+    core.resume(8000);
+    expect(core.snapshot().calibCountdownRemainMs).toBe(5000);
+    stepLoop(core, 8050, 12950, () => still());
+    expect(core.snapshot().phase).toBe('COUNTDOWN');
+    const atEnd = core.step({ nowMs: 13000, events: imuEvents(still()) });
+    expect(atEnd.snapshot.phase).toBe('CALIBRATING');
+    expect(atEnd.snapshot.prompt.key).toBe('calib_start');
+  });
+
+  test('复现事故：平放校准后倾角 167° 持续 2 分钟 → 0 次电击，提示并进入 WAIT_CALIB', () => {
+    const core = calibrated({ reactionSec: 3, standAngleDeg: 55, proneAngleDeg: 25 });
+    // 校准基准是平放（tilt 0），随后戴上腕带趴下，相对基准倾角 167°
+    const runs = stepTilted(core, 3050, 123050, () => tiltedSample(167));
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+    const snap = core.snapshot();
+    expect(snap.stats.shocks).toBe(0);
+    expect(snap.stats.violations).toBe(0);
+    expect(snap.phase).toBe('WAIT_CALIB');
+    expect(snap.calibInvalidTiltDeg).toBeCloseTo(167, 0);
+    const invalidLogs = logsOf(runs)
+      .filter((row) => row.detail && row.detail.event === 'calibration' && row.detail.action === 'invalid');
+    expect(invalidLogs).toHaveLength(1);
+    expect(invalidLogs[0].level).toBe('warn');
+    expect(invalidLogs[0].message).toMatch(/^姿态和校准时相差太大（.+°），请趴好后重新校准$/);
+    expect(invalidLogs[0].detail).toMatchObject({ event: 'calibration', action: 'invalid', thresholdDeg: 120 });
+    expect(invalidLogs[0].detail.tiltDeg).toBeGreaterThan(120);
+    // 持续超过 1 秒才确认；进入 WAIT_CALIB 时停电一次
+    const stopEffects = effectsOf(runs, 'device.shock-stop');
+    expect(stopEffects).toHaveLength(1);
+    expect(stopEffects[0].ts).toBeGreaterThanOrEqual(3050 + 1000);
+    const viol = logsOf(runs).filter((row) => row.detail && row.detail.event === 'violation');
+    expect(viol).toEqual([]);
+  });
+
+  test('倾角约 90° 的站立不触发基准失效（不进入 WAIT_CALIB）', () => {
+    const core = calibrated({ reactionSec: 3, standAngleDeg: 55, proneAngleDeg: 25 });
+    core.action('press', { cmd: 'stand' }, 3500);
+    const runs = stepTilted(core, 3550, 14000, () => tiltedSample(90));
+    const snap = core.snapshot();
+    expect(snap.posture).toBe('standing');
+    expect(snap.phase).toBe('STOPPED');
+    expect(snap.stats.violations).toBe(0);
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+    expect(logsOf(runs).some((row) => row.detail && row.detail.action === 'invalid')).toBe(false);
+    expect(snap.calibInvalidTiltDeg).toBeNull();
+
+    // 没下 stand 指令擅自站到 90° 仍按 posture-broken 处理，但同样不触发基准失效
+    const raw = calibrated({ reactionSec: 3, standAngleDeg: 55, proneAngleDeg: 25 });
+    const rawRuns = stepTilted(raw, 3500, 8000, () => tiltedSample(90));
+    expect(raw.snapshot().lastViolation.reason).toBe('posture-broken');
+    expect(raw.snapshot().phase).not.toBe('WAIT_CALIB');
+    expect(raw.snapshot().calibInvalidTiltDeg).toBeNull();
+    expect(logsOf(rawRuns).some((row) => row.detail && row.detail.action === 'invalid')).toBe(false);
+  });
+
+  test('姿态失效时结束当前指令（reason calib-invalid），清空基线且不电击', () => {
+    const core = calibrated({ reactionSec: 3, standAngleDeg: 55, proneAngleDeg: 25 });
+    core.action('press', { cmd: 'stand' }, 3500);
+    const runs = stepTilted(core, 3550, 6000, () => tiltedSample(167));
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+    const snap = core.snapshot();
+    expect(snap.phase).toBe('WAIT_CALIB');
+    expect(snap.command).toBeNull();
+    expect(snap.stats.violations).toBe(0);
+    const endLogs = logsOf(runs).filter((row) => row.detail && row.detail.event === 'command'
+      && row.detail.action === 'end');
+    expect(endLogs.some((row) => row.detail.reason === 'calib-invalid' && row.detail.cmd === 'stand')).toBe(true);
+    expect(core.rt.baseline.quatGravity).toBeNull();
+    expect(core.rt.baseline.gravity).toBeNull();
+    // 重新校准后清掉失效提示
+    const recal = core.action('recalibrate', {}, 6100);
+    expect(recal.snapshot.phase).toBe('CALIBRATING');
+    expect(recal.snapshot.calibInvalidTiltDeg).toBeNull();
+  });
+
+  test('calibCountdownSec=0：点开始校准立即进入 CALIBRATING 并采样', () => {
+    const core = new RcCarCore({ params: { calibCountdownSec: 0 } });
+    core.start(0);
+    const res = core.action('recalibrate', {}, 500);
+    expect(res.snapshot.phase).toBe('CALIBRATING');
+    expect(res.snapshot.prompt).toEqual({ key: 'calib_start', seq: 1 });
+    expect(res.snapshot.calibCountdownRemainMs).toBeNull();
+    const startLog = res.logs.find((row) => row.detail && row.detail.event === 'calibration'
+      && row.detail.action === 'start');
+    expect(startLog.detail).toMatchObject({ calibSec: 3, calibEndMs: 3500 });
+    stepLoop(core, 550, 3450, () => still());
+    expect(core.snapshot().phase).toBe('CALIBRATING');
+    stepLoop(core, 3500, 3550, () => still());
+    expect(core.snapshot().phase).toBe('STOPPED');
+  });
+
+  test('校准流程与倾角超限未满 1 秒期间拒绝手动电击：ok + 日志，不产生 device.shock', () => {
+    const core = new RcCarCore();
+    core.start(0);
+    const waiting = core.action('shock', {}, 100);
+    expect(waiting.ok).toBe(true);
+    expect(waiting.effects.filter((e) => e.type === 'device.shock')).toEqual([]);
+    expect(waiting.logs[0]).toMatchObject({ level: 'info', message: '校准中，不能手动电击' });
+    expect(waiting.logs[0].detail).toMatchObject({
+      event: 'command', action: 'ignore', cmd: 'shock', reason: 'calibrating', phase: 'WAIT_CALIB',
+    });
+    core.action('recalibrate', {}, 1000);
+    expect(core.snapshot().phase).toBe('COUNTDOWN');
+    expect(core.action('shock', {}, 3000).effects.filter((e) => e.type === 'device.shock')).toEqual([]);
+    stepLoop(core, 6050, 8000, () => still());
+    expect(core.snapshot().phase).toBe('CALIBRATING');
+    expect(core.action('shock', {}, 8000).effects.filter((e) => e.type === 'device.shock')).toEqual([]);
+    expect(core.snapshot().stats.manualShocks).toBe(0);
+
+    // 校准完成后：倾角突变 167°，第 1 帧（未满 1 秒）也拒绝手动电击
+    const done = calibrated({ reactionSec: 3 });
+    const tiltRes = done.step({ nowMs: 3050, events: tiltedEvents(tiltedSample(167)) });
+    expect(tiltRes.snapshot.calibTiltOver).toBe(true);
+    const blocked = done.action('shock', {}, 3050);
+    expect(blocked.ok).toBe(true);
+    expect(blocked.effects.filter((e) => e.type === 'device.shock')).toEqual([]);
+    expect(blocked.logs.some((row) => row.detail && row.detail.cmd === 'shock'
+      && row.detail.reason === 'calib-tilt')).toBe(true);
+  });
+
+  test('倾角保护：停止缓冲期内倾角 167° 时按指令被忽略，不经 _resolveStopCheck 误电 not-stopped', () => {
+    const core = calibrated({ reactionSec: 3, stopGraceSec: 1.5, standAngleDeg: 55, proneAngleDeg: 25 });
+    core.action('press', { cmd: 'forward' }, 3500);
+    stepLoop(core, 3550, 6600, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
+    expect(core.snapshot().phase).toBe('MOVING');
+    core.action('release', { cmd: 'forward' }, 6650);
+    expect(core.snapshot().phase).toBe('STOPPED');
+    expect(core.rt.pendingCheck).not.toBeNull();
+    // 停止缓冲期内倾角跳到 167°（未满 1 秒），此时按左转/立起来
+    stepTilted(core, 6700, 6700, () => tiltedSample(167));
+    const pressed = core.action('press', { cmd: 'left' }, 6700);
+    expect(pressed.ok).toBe(true);
+    expect(pressed.effects.filter((e) => e.type === 'device.shock')).toEqual([]);
+    expect(pressed.snapshot.command).toBeNull();
+    expect(pressed.snapshot.stats.violations).toBe(0);
+    expect(pressed.snapshot.stats.commands).toBe(1);
+    expect(pressed.logs.find((row) => row.detail && row.detail.action === 'ignore').detail)
+      .toMatchObject({ cmd: 'left', reason: 'calib-tilt', phase: 'STOPPED' });
+    const stand = core.action('press', { cmd: 'stand' }, 6750);
+    expect(stand.snapshot.command).toBeNull();
+    expect(stand.snapshot.stats.commands).toBe(1);
+    // 满 1 秒确认基准失效进入 WAIT_CALIB，全程 0 次电击
+    const runs = stepTilted(core, 6750, 8000, () => tiltedSample(167));
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+    expect(core.snapshot().phase).toBe('WAIT_CALIB');
+    expect(core.snapshot().stats.violations).toBe(0);
+  });
+
+  test('重新校准立即下发 shock-stop，避免长电击在倒计时期间继续', () => {
+    const core = calibrated();
+    const res = core.action('recalibrate', {}, 3100);
+    expect(res.effects).toContainEqual({ type: 'device.shock-stop', role: 'punish' });
+  });
+
+  test('寸止：开局 seed 16kPa 锁存，重新校准后不因旧读数电击', () => {
+    const core = new RcCarCore({ params: { addonMode: 2, edgingMid: 8, edgingCritical: 15, calibCountdownSec: 0 } });
+    core.start(0);
+    core.step({ nowMs: 1, events: [...imuEvents(still()), prop('pressure', 16, true)] });
+    core.action('recalibrate', {}, 50);
+    const runs = stepLoop(core, 100, 3200, () => still()); // 校准及之后不再有新压力样本
+    expect(core.snapshot().phase).toBe('STOPPED');
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+    expect(core.snapshot().stats.shocks).toBe(0);
+    expect(core.snapshot().stats.violations).toBe(0);
+    expect(core.rt.edgingLatched).toBe(true);
+    // 回落到中间值以下才重新武装，再升到临界才电
+    stepLoop(core, 3250, 4500, () => still({ pressure: 5 }));
+    expect(core.snapshot().stats.shocks).toBe(0);
+    const rise = stepLoop(core, 4550, 4700, () => still({ pressure: 16 }));
+    expect(effectsOf(rise, 'device.shock')).toHaveLength(1);
+  });
+
+  test('校准后单帧四元数突变 167° 且不再上报：候选倾角触发保护，0 电击并 1 秒后进入 WAIT_CALIB', () => {
+    const core = calibrated({ reactionSec: 3, standAngleDeg: 55, proneAngleDeg: 25 });
+    core.action('press', { cmd: 'stand' }, 3500);
+    const sample = tiltedSample(167);
+    const first = core.step({ nowMs: 3550, events: tiltedEvents(sample) });
+    expect(first.effects.filter((e) => e.type === 'device.shock')).toEqual([]);
+    expect(first.snapshot.calibTiltOver).toBe(true);
+    // 之后宿主去重不再上报 quat，只有 gyro/accel 继续
+    const runs = [];
+    for (let t = 3600; t <= 6000; t += 50) {
+      const res = core.step({
+        nowMs: t,
+        events: [
+          prop('accel', vecHex(sample.accel, ACCEL_SCALE)),
+          prop('gyro', vecHex(sample.gyro, GYRO_SCALE)),
+        ],
+      });
+      runs.push({ ts: t, result: res });
+    }
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+    const snap = core.snapshot();
+    expect(snap.stats.violations).toBe(0);
+    expect(snap.stats.shocks).toBe(0);
+    expect(snap.phase).toBe('WAIT_CALIB');
+    expect(snap.calibInvalidTiltDeg).toBeCloseTo(167, 0);
+  });
+
+  test('基准失效与重新校准清空压力基线：无新样本时不判不电，补收样本后恢复判定', () => {
+    const core = calibrated({ addonMode: 1, pelvicDelta: 3, pelvicGraceSec: 1 }, { pressure: 15 });
+    expect(core.snapshot().addon.baseline).toBeCloseTo(15, 1);
+    // 倾角 167° 持续 1 秒 → 基准失效：清空压力基线，不按旧基线判 pelvic
+    const tiltRuns = stepTilted(core, 3050, 4500, () => tiltedSample(167));
+    expect(core.snapshot().phase).toBe('WAIT_CALIB');
+    expect(core.rt.baseline.pressure).toBeNull();
+    expect(effectsOf(tiltRuns, 'device.shock')).toEqual([]);
+    // 重新校准（倒计时 0），校准期间不再有压力样本
+    const recal = core.action('recalibrate', {}, 4550);
+    expect(recal.snapshot.phase).toBe('CALIBRATING');
+    expect(core.rt.baseline.pressure).toBeNull();
+    stepTilted(core, 4600, 7600, () => tiltedSample(0));
+    expect(core.snapshot().phase).toBe('STOPPED');
+    expect(core.snapshot().addon.state).toBe('waiting');
+    const idle = stepLoop(core, 7650, 10000, () => still());
+    expect(core.snapshot().stats.violations).toBe(0);
+    expect(effectsOf(idle, 'device.shock')).toEqual([]);
+    // 新压力样本到来：补收约 1 秒样本定基线后恢复判定
+    stepLoop(core, 10050, 13000, () => still({ pressure: 5 }));
+    expect(core.snapshot().addon.baseline).toBeCloseTo(5, 1);
+    expect(core.snapshot().stats.violations).toBeGreaterThan(0);
   });
 });
