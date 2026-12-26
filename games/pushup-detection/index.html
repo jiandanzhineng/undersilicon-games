@@ -10,8 +10,8 @@
   "title": "俯卧撑检测训练",
   "description": "用 QTZ 距离阈值识别俯卧撑上下动作。支持无动作惩罚、连击奖励（跳蛋/捶背）与自动锁。",
   "howTo": "1. 将 QTZ 距离传感器平放在胸口正下方地面，贴好可选电极贴、跳蛋/往复电机与自动锁。\n2. 按身高设好俯身「近距离阈值」与撑起「远距离阈值」：俯身低于近阈值再撑起高于远阈值计 1 次有效俯卧撑。\n3. 连续完成可触发振动奖励，超时不动会触发电击惩罚；规定时限内完成目标个数即解锁。",
-  "version": "2.1.9",
-  "releaseNotes": "恢复开局上锁、结束解锁；传感器读数不变时不再误判结束。暂停和退出页面时停止输出。",
+  "version": "2.1.10",
+  "releaseNotes": "配置页参数新增「试一下」：俯卧撑上下阈值可看实时距离并填入当前值，电击强度可试放一次，跳蛋强度可按住试。",
   "devices": [
     {
       "id": "qtz",
@@ -93,7 +93,8 @@
       "min": 1,
       "max": 100,
       "step": 1,
-      "recommended": "按实测调整"
+      "recommended": "按实测调整",
+      "test": { "kind": "live", "device": "qtz", "value": "distance", "unit": "cm", "scale": 0.1, "fill": true, "compare": false }
     },
     {
       "key": "upThreshold",
@@ -105,7 +106,8 @@
       "group": "difficulty",
       "min": 1,
       "max": 150,
-      "step": 1
+      "step": 1,
+      "test": { "kind": "live", "device": "qtz", "value": "distance", "unit": "cm", "scale": 0.1, "fill": true, "compare": false }
     },
     {
       "key": "idleTimeLimit",
@@ -130,7 +132,8 @@
       "min": 1,
       "max": 50,
       "step": 1,
-      "device": "shock"
+      "device": "shock",
+      "test": { "kind": "pulse", "device": "shock", "durationKey": "shockDuration", "durationUnit": "s" }
     },
     {
       "key": "shockDuration",
@@ -211,7 +214,8 @@
       "min": 0,
       "max": 255,
       "step": 1,
-      "device": "vibrator"
+      "device": "vibrator",
+      "test": { "kind": "hold", "device": "vibrator" }
     },
     {
       "key": "vibratorDuration",

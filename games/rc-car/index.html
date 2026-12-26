@@ -10,8 +10,8 @@
   "title": "遥控车",
   "description": "A 端发出前进、后退、左右转、立起来、爬下口令，B 端戴 DAN01 照做；不服从时 CUNZHI01 电击，档位逐级加强。",
   "howTo": "1. 映射 DAN01 姿态传感器（必需）\n2. 映射电击设备（必需）\n3. 附加规则开启时再映射提肛压力传感器\n4. 开始后按「开始校准」，倒计时内趴好（手和膝盖着地，DAN01 绑在后腰或背上），校准期间别动；A 端按方向键与起趴键指挥，两端均可随时急停",
-  "version": "1.0.11",
-  "releaseNotes": "开局改为主动开始校准并加倒计时；姿态与校准基准相差过大时提示重新校准，不再电击。",
+  "version": "1.0.12",
+  "releaseNotes": "配置页参数新增「试一下」：起始电压与最高电压可试放一次电击。",
   "runtime": "host",
   "core": "game-core.js",
   "events": "v2",
@@ -206,7 +206,8 @@
       "min": 0,
       "max": 100,
       "step": 1,
-      "device": "punish"
+      "device": "punish",
+      "test": { "kind": "pulse", "device": "punish", "durationKey": "shockDurationMs", "durationUnit": "ms" }
     },
     {
       "key": "voltageStep",
@@ -232,7 +233,8 @@
       "min": 0,
       "max": 100,
       "step": 1,
-      "device": "punish"
+      "device": "punish",
+      "test": { "kind": "pulse", "device": "punish", "durationKey": "shockDurationMs", "durationUnit": "ms" }
     },
     {
       "key": "shockDurationMs",

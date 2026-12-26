@@ -10,8 +10,8 @@
   "title": "提肛训练玩法",
   "description": "放松与提肛交替进行。在提肛阶段需在限定时间内让气压上升达到变化度，否则电击；成功则计数 +1。",
   "howTo": "1. 搭配润滑液佩戴气压传感器（如寸止一体机肛塞组件），可选贴好电极贴与自动锁。\n2. 跟随屏幕「放松 ↔ 提肛」节奏交替训练：提肛阶段需在规定秒数内收紧括约肌让气压上升达到目标变化度。\n3. 达标计数 +1，未达标触发电击提醒；完成目标次数或训练时长结束即通关解锁。",
-  "version": "2.1.6",
-  "releaseNotes": "恢复开局上锁、结束解锁；传感器读数不变时不再误判结束。暂停和退出页面时停止输出。",
+  "version": "2.1.7",
+  "releaseNotes": "配置页参数新增「试一下」：气压变化度可看实时气压，电击强度可试放一次。",
   "devices": [
     {
       "id": "sensor",
@@ -76,7 +76,8 @@
       "min": 0.05,
       "max": 5,
       "step": 0.05,
-      "recommended": "0.2–0.5"
+      "recommended": "0.2–0.5",
+      "test": { "kind": "live", "device": "sensor", "value": "sphincterPressure", "unit": "kPa", "fill": false, "compare": false }
     },
     {
       "key": "cycleTime",
@@ -102,7 +103,8 @@
       "max": 50,
       "step": 1,
       "device": "punish",
-      "recommended": "15–24"
+      "recommended": "15–24",
+      "test": { "kind": "pulse", "device": "punish", "durationKey": "shockDuration", "durationUnit": "s" }
     },
     {
       "key": "shockDuration",

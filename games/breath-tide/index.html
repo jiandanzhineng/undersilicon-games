@@ -5,7 +5,7 @@
 <title data-en="Tidal Breathing">潮汐呼吸</title>
 <script type="application/json" id="game-manifest">
 {
-  "id":"breath-tide","title":"潮汐呼吸","version":"1.2.2","releaseNotes":"改为按设备连接状态判断断连，修复 BLE 静默或缓慢呼吸误报信号中断；整轮未检测到有效呼吸时跳过停顿，并在练习结束后避免退场重复停止。",
+  "id":"breath-tide","title":"潮汐呼吸","version":"1.2.3","releaseNotes":"配置页参数新增「试一下」：提醒强度可直接试放一次微电流提醒。",
   "description":"跟随潮汐按设定总时长循环呼吸练习。短暂停顿期间感应到呼吸，会显示提示并播放轻音；主动开启并映射电刺激设备后，再给出一次短促提醒。",
   "howTo":"连接一台持续上报的 HX01，保持自然呼吸，信号就绪后点击开始。自然呼吸时长、停顿时长和总时长都可在参数中调整，默认每轮自然呼吸 12 秒、停顿 2 秒、总时长 60 秒；每轮结束后恢复 3 秒再进入下一轮，到总时长自动结束。可随时跳过停顿或结束。电刺激提醒默认关闭；如需使用，请先映射一台支持 shock 的设备，再在参数中主动开启。开启后只在停顿期间检测到新的呼吸时提醒一次，默认 12V、0.8 秒，电压可在 1–85V 间选择，单次最长 2 秒；单局最多 3 次微电流提醒，达到后继续声画提醒。不适立即停止，不在水中、驾驶时练习。",
   "runtime":"host","core":"game-core.js","events":"v2",
@@ -18,7 +18,7 @@
     {"key":"pauseSeconds","type":"number","default":2,"label":"停顿时长","unit":"秒","description":"每轮自然呼吸后短暂停顿多久，默认 2 秒","group":"core","min":1,"max":60,"step":1},
     {"key":"totalSeconds","type":"number","default":60,"label":"总时长","unit":"秒","description":"整局练习总时长，到点自动结束；默认 60 秒，最长 3600 秒","group":"core","min":10,"max":3600,"step":1},
     {"key":"shockEnabled","type":"boolean","default":false,"label":"启用微电流提醒","description":"默认关闭；开启且映射了电刺激设备后，才会在停顿检测到新的呼吸时输出一次短促提醒","group":"punish","device":"shock","required":false},
-    {"key":"shockVoltage","type":"number","default":12,"label":"提醒强度","unit":"V","description":"每次电刺激提醒的电压，默认 12V，可自由选择 1–85V","group":"punish","min":1,"max":85,"step":1,"device":"shock","required":false},
+    {"key":"shockVoltage","type":"number","default":12,"label":"提醒强度","unit":"V","description":"每次电刺激提醒的电压，默认 12V，可自由选择 1–85V","group":"punish","min":1,"max":85,"step":1,"device":"shock","required":false,"test":{"kind":"pulse","device":"shock","durationKey":"shockDurationMs","durationUnit":"ms"}},
     {"key":"shockDurationMs","type":"number","default":800,"label":"单次提醒时长","unit":"ms","description":"每次电刺激提醒持续多久，默认 0.8 秒，最长 2 秒","group":"punish","min":100,"max":2000,"step":100,"device":"shock","required":false}
   ],
   "i18n":{"en":{

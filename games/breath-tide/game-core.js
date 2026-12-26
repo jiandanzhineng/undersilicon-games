@@ -5,7 +5,7 @@
 'use strict';
 
 const GAME_ID = 'breath-tide';
-const VERSION = '1.2.2';
+const VERSION = '1.2.3';
 const TITLE = '潮汐呼吸';
 const RECOVER_MS = 3000;
 const REST_MS = 3000;

@@ -11,7 +11,7 @@
 'use strict';
 
 const GAME_ID = 'heart-rate-trainer';
-const VERSION = '1.0.1';
+const VERSION = '1.0.2';
 const TITLE = '运动心率电击提醒';
 
 const LOG_LIMIT = 15;

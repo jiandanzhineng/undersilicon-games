@@ -10,7 +10,7 @@
   "title": "朗读游戏",
   "description": "朗读屏幕上的文字。停下来不读或长时间不按原文读会先警告再电击。支持反复朗读，以及逐级遮字的背诵玩法；语音识别失败只会少电，不会多电。",
   "howTo": "1. 连接电击设备并贴好电极贴（必需），可选配自动锁；准备好麦克风。\n2. 选择「反复朗读」或「逐级遮字背诵」（首遍全文显示，后续每遍按比例遮挡字词），填入或使用默认文本。\n3. 进入游戏先安静 3 秒校准环境音，随后出声朗读；中途沉默超时或偏离原文会先警告再电击，读完全部遍数且正确率达标即过关解锁。",
-  "version": "1.1.11",
+  "version": "1.1.12",
   "permissions": ["microphone"],
   "models": [
     { "task": "asr", "id": "sense-voice-small-int8", "optional": true }
@@ -207,7 +207,8 @@
       "description": "基础电击强度，请谨慎设置，风险自行承担。未允许超过 30V 时最高 30V",
       "group": "punish",
       "device": "shock",
-      "recommended": "15–24"
+      "recommended": "15–24",
+      "test": { "kind": "pulse", "device": "shock", "durationKey": "shockDuration", "durationUnit": "s", "unsafeKey": "allowUnsafeIntensity" }
     },
     {
       "key": "allowUnsafeIntensity",
@@ -259,7 +260,8 @@
       "group": "advanced",
       "device": "shock",
       "required": false,
-      "visibleWhen": { "key": "shockStep", "gt": 0 }
+      "visibleWhen": { "key": "shockStep", "gt": 0 },
+      "test": { "kind": "pulse", "device": "shock", "durationKey": "shockDuration", "durationUnit": "s", "unsafeKey": "allowUnsafeIntensity" }
     },
     {
       "key": "cooldown",

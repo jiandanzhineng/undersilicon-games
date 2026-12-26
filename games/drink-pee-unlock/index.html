@@ -10,7 +10,7 @@
   "title": "喝水/液体收集解锁玩法",
   "description": "把水瓶或容器放电子秤上，喝水变轻或收集液体变重，达到目标重量变化或超时即自动解锁。可叠加提肛、踮脚监测。踮脚可用 QTZ 双脚踏或 CUNZHI01 压力检测。",
   "howTo": "1. 将装水的水瓶（喝水模式）或空容器（液体收集模式）平稳放在 DZC01 电子秤上；可选配自动锁、电击、振动与提肛/踮脚传感器。\n2. 喝水模式通过饮水让秤上水瓶变轻，液体收集模式通过吸管导流让秤上容器变重；若开启提肛/踮脚监测，期间需保持对应姿态，松懈会触发惩罚。\n3. 重量变化达到目标克数（或最长时长超时）即挑战成功并自动开锁。",
-  "version": "2.3.8",
+  "version": "2.3.9",
   "devices": [
     {
       "id": "scale",
@@ -126,7 +126,8 @@
       "min": 0.1,
       "max": 50,
       "step": 0.1,
-      "required": false
+      "required": false,
+      "test": { "kind": "live", "device": "scale", "value": "weight", "unit": "g", "fill": false, "compare": false }
     },
     {
       "key": "stableWindowSec",
@@ -152,7 +153,8 @@
       "min": 1,
       "max": 100,
       "step": 0.5,
-      "device": "sensor"
+      "device": "sensor",
+      "test": { "kind": "live", "device": "sensor", "value": "sphincterPressure", "unit": "kPa", "fill": true, "compare": true }
     },
     {
       "key": "tiptoePressureThreshold",
@@ -165,7 +167,8 @@
       "max": 1000,
       "step": 1,
       "device": "cunzhi",
-      "required": false
+      "required": false,
+      "test": { "kind": "live", "device": "cunzhi", "value": "tiptoePressure", "unit": "kPa", "fill": true, "compare": true }
     },
     {
       "key": "tiptoeDebounceMs",
@@ -207,7 +210,8 @@
       "max": 50,
       "step": 1,
       "device": "punish",
-      "recommended": "15–24"
+      "recommended": "15–24",
+      "test": { "kind": "pulse", "device": "punish", "durationKey": "shockDuration", "durationUnit": "s" }
     },
     {
       "key": "shockDuration",
@@ -249,7 +253,8 @@
       "max": 255,
       "step": 1,
       "device": "vibe",
-      "required": false
+      "required": false,
+      "test": { "kind": "hold", "device": "vibe" }
     },
     {
       "key": "vibeDuration",

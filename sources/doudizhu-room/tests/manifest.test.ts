@@ -13,7 +13,7 @@ async function manifest() {
 test("manifest declares room only and local punishment params", async () => {
   const value = await manifest();
   expect(value).toMatchObject({
-    id: "doudizhu-room", title: "斗地主", description: "三人在线斗地主", version: "1.1.1",
+    id: "doudizhu-room", title: "斗地主", description: "三人在线斗地主", version: "1.1.2",
   });
   expect(value.permissions).toEqual(["room"]);
   expect(value.devices).toEqual([{ id: "punish", capabilities: ["shock"], required: true }]);

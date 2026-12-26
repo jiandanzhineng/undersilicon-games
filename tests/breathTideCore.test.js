@@ -33,7 +33,7 @@ function reachShock(params) {
 }
 
 test('shock is off by default; enabled default is 12V/800ms and one new breath during hold emits once', () => {
-  expect(VERSION).toBe('1.2.2');
+  expect(VERSION).toBe('1.2.3');
   expect(PARAMS).toEqual(expect.arrayContaining([
     expect.objectContaining({ key: 'breathSeconds', default: 12, min: 3, max: 120 }),
     expect.objectContaining({ key: 'pauseSeconds', default: 2, min: 1, max: 60 }),
