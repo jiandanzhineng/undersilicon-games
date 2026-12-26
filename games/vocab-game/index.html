@@ -10,7 +10,7 @@
   "title": "背单词",
   "description": "英/日语单词四选一中文释义，内置高考/四六级/雅思及日语 JLPT N5–N1 词书，带自动朗读和语音选择。选错、超时或点「不认识」会电击，正确选项标绿，错选项标红，单词当天排到队尾，答对一次才算过。旧词首答正确后复习间隔逐次翻倍，进度和设置走账号云同步。",
   "howTo": "1. 连接电击设备并贴好电极贴（必需），可选配自动锁；登录账号可云同步词书学习进度。\n2. 在首页选定英语或日语词书开始学习，屏幕朗读单词并给出四个中文释义，可点选或开启离线语音说「第一个」至「第四个」作答。\n3. 选错、超时或点「不认识」会立即电击并将该词排回今日队尾；今日计划词全部答对一遍即完成并自动开锁。",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "permissions": ["microphone"],
   "devices": [
     {
@@ -39,7 +39,8 @@
       "description": "每次电击的电压，请谨慎设置，风险自行承担；游戏内设置页也能改，以最后修改的为准",
       "group": "punish",
       "device": "shock",
-      "recommended": "15"
+      "recommended": "15",
+      "test": { "kind": "pulse", "device": "shock", "durationKey": "shockDuration", "durationUnit": "s" }
     },
     {
       "key": "shockDuration",

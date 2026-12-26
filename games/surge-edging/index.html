@@ -10,7 +10,7 @@
   "title": "气压突变寸止",
   "description": "三阶段寸止改版，不用微调气压，不怕漏气，末尾增加倒计时",
   "howTo": "1. 佩戴寸止一体机（或气压传感器 + 刺激器），无需反复校准固定绝对气压，不怕轻微漏气。\n2. 平静期震动缓慢增强；系统实时捕捉短时间内的「气压突然抬升」，判定临近边缘立即停振（可选电击）并等待压力回落冷却。\n3. 循环多轮直至总倒计时结束，末尾冲刺后自动解锁。",
-  "version": "1.4.6",
+  "version": "1.4.7",
   "runtime": "host",
   "core": "game-core.js",
   "devices": [
@@ -97,7 +97,8 @@
       "group": "core",
       "min": 0.2,
       "max": 5.0,
-      "step": 0.1
+      "step": 0.1,
+      "test": { "kind": "live", "device": "sensor", "value": "sphincterPressure", "unit": "kPa", "fill": false, "compare": false }
     },
     {
       "key": "midOffsetKpa",
@@ -122,7 +123,8 @@
       "min": 1,
       "max": 255,
       "step": 1,
-      "device": "motor"
+      "device": "motor",
+      "test": { "kind": "hold", "device": "motor" }
     },
     {
       "key": "lowPressureDelay",
@@ -225,7 +227,9 @@
       "min": 0,
       "max": 10,
       "step": 1,
-      "required": false
+      "device": "motor",
+      "required": false,
+      "test": { "kind": "hold", "device": "motor" }
     },
     {
       "key": "midIntensityMax",
@@ -237,7 +241,9 @@
       "min": 10,
       "max": 100,
       "step": 1,
-      "required": false
+      "device": "motor",
+      "required": false,
+      "test": { "kind": "hold", "device": "motor" }
     },
     {
       "key": "shockVoltage",
@@ -250,7 +256,8 @@
       "min": 1,
       "max": 50,
       "step": 1,
-      "device": "punish"
+      "device": "punish",
+      "test": { "kind": "pulse", "device": "punish", "durationKey": "shockDuration", "durationUnit": "s" }
     },
     {
       "key": "shockDuration",

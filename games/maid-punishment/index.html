@@ -10,8 +10,8 @@
   "title": "女仆偷懒惩罚",
   "description": "保持踮脚站立；按下按钮会电击；长时间未受罚时 TD01 逐步增强刺激。可配合自动锁。",
   "howTo": "1. 贴好电击设备电极贴（必需），将踮脚压力传感器垫在脚后跟下（或用 QTZ 双脚踏板），可选配跳蛋与自动锁。\n2. 开始后全程保持踮脚站立；一旦脚后跟落地踩下传感器/踏板，立即触发电击惩罚直至重新抬起。\n3. 长时间未违规时可选刺激器会逐步增强干扰；坚持到倒计时归零即停机解锁。",
-  "version": "2.2.8",
-  "releaseNotes": "恢复开局上锁、结束解锁；传感器读数不变时不再误判结束。暂停时停止输出，设备断开时结束本局。",
+  "version": "2.2.9",
+  "releaseNotes": "配置页参数新增「试一下」：电击强度可试放一次，踮脚压力阈值可看实时读数并填入当前值。",
   "runtime": "host",
   "core": "game-core.js",
   "events": "v2",
@@ -85,7 +85,8 @@
       "max": 50,
       "step": 1,
       "device": "shock",
-      "recommended": "15–24"
+      "recommended": "15–24",
+      "test": { "kind": "pulse", "device": "shock", "durationKey": "shockDurationSeconds", "durationUnit": "s", "unsafeKey": "allowUnsafeIntensity" }
     },
     {
       "key": "progressiveIntensity",
@@ -182,7 +183,8 @@
       "max": 1000,
       "step": 1,
       "device": "tiptoeSensor",
-      "required": false
+      "required": false,
+      "test": { "kind": "live", "device": "tiptoeSensor", "value": "tiptoePressure", "unit": "kPa", "fill": true, "compare": true }
     },
     {
       "key": "tiptoeDebounceMs",

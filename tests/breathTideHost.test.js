@@ -75,7 +75,7 @@ function armHost(host, devices) {
 testHost('resolver recognizes breath-tide as a host game with the shock role', () => {
   coreResolver.clearCache();
   const row = coreResolver.listHostGames().find(game => game.id === 'breath-tide');
-  expect(row).toMatchObject({ id: 'breath-tide', version: '1.2.2', runtimeMode: 'host' });
+  expect(row).toMatchObject({ id: 'breath-tide', version: '1.2.3', runtimeMode: 'host' });
   expect(row.devices).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'shock', capabilities: ['shock'] })]));
 });
 

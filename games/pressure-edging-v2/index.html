@@ -10,8 +10,8 @@
   "title": "气压寸止3阶段升级版",
   "description": "平静→中期→边缘三阶段状态机：按压力与时间窗调节 TD01，超阈值电击。比基础版多「中间兴奋压」与结束前起飞期。",
   "howTo": "1. 佩戴寸止一体机（或气压传感器 + 刺激器），设定「中间兴奋压」与更高的「临界压」。\n2. 平静期逐步加力 → 进入中间压智能控速维持边缘刺激 → 突破临界压停振并电击，冷却回落后进入下一轮。\n3. 倒计时临近结束进入「起飞期」冲刺，时间到自动停机解锁。",
-  "version": "2.2.7",
-  "releaseNotes": "恢复开局上锁、结束解锁；传感器读数不变时不再误判结束。暂停时停止输出，设备断开时结束本局。",
+  "version": "2.2.8",
+  "releaseNotes": "配置页参数新增「试一下」：临界/中间气压可看实时读数，TD01最大强度可按住试，电击强度可试放一次。",
   "runtime": "host",
   "core": "game-core.js",
   "devices": [
@@ -85,7 +85,8 @@
       "group": "core",
       "min": 1,
       "max": 100,
-      "step": 0.1
+      "step": 0.1,
+      "test": { "kind": "live", "device": "sensor", "value": "sphincterPressure", "unit": "kPa", "fill": true, "compare": true }
     },
     {
       "key": "midPressure",
@@ -98,7 +99,8 @@
       "min": 1,
       "max": 100,
       "step": 0.1,
-      "recommended": "比临界低 0.5–1.0"
+      "recommended": "比临界低 0.5–1.0",
+      "test": { "kind": "live", "device": "sensor", "value": "sphincterPressure", "unit": "kPa", "fill": true, "compare": true }
     },
     {
       "key": "maxMotorIntensity",
@@ -110,7 +112,8 @@
       "min": 1,
       "max": 255,
       "step": 1,
-      "device": "motor"
+      "device": "motor",
+      "test": { "kind": "hold", "device": "motor" }
     },
     {
       "key": "lowPressureDelay",
@@ -188,7 +191,8 @@
       "min": 1,
       "max": 50,
       "step": 1,
-      "device": "punish"
+      "device": "punish",
+      "test": { "kind": "pulse", "device": "punish", "durationKey": "shockDuration", "durationUnit": "s" }
     },
     {
       "key": "shockDuration",

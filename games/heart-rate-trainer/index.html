@@ -10,7 +10,7 @@
   "title": "运动心率电击提醒",
   "description": "实时监控蓝牙心率带 BPM，运动中心率低于设定下限即触发电击提醒，支持电击强度、持续时间、冷却期与后台锁屏托管核心。",
   "howTo": "1. 佩戴好标准蓝牙心率带并贴紧皮肤（必需），连接电击设备并贴好电极贴（必需），可选配震动预警器与自动锁。\n2. 开始后先进入热身缓冲期，随后需将运动心率维持在设定下限以上；核心逻辑由客户端后台托管，锁屏或切后台仍可持续监控。\n3. 一旦心率跌破下限超过容忍期即触发电击提醒，随后进入冷却恢复期供你加速拉升心率；坚持到设定运动时长归零即完成训练并自动解锁。",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "runtime": "host",
   "core": "game-core.js",
   "events": "v2",
@@ -73,7 +73,8 @@
       "min": 50,
       "max": 200,
       "step": 1,
-      "recommended": "110–145"
+      "recommended": "110–145",
+      "test": { "kind": "live", "device": "hrm", "value": "heartRate", "unit": "bpm", "fill": true, "compare": false }
     },
     {
       "key": "warmupSeconds",
@@ -99,7 +100,8 @@
       "max": 80,
       "step": 1,
       "device": "shock",
-      "recommended": "12–24"
+      "recommended": "12–24",
+      "test": { "kind": "pulse", "device": "shock", "durationKey": "shockDurationSeconds", "durationUnit": "s", "unsafeKey": "allowUnsafeVoltage" }
     },
     {
       "key": "shockDurationSeconds",
@@ -178,7 +180,8 @@
       "step": 1,
       "device": "shock",
       "required": false,
-      "visibleWhen": { "key": "progressiveShock", "equals": true }
+      "visibleWhen": { "key": "progressiveShock", "equals": true },
+      "test": { "kind": "pulse", "device": "shock", "durationKey": "shockDurationSeconds", "durationUnit": "s", "unsafeKey": "allowUnsafeVoltage" }
     },
     {
       "key": "allowUnsafeVoltage",
@@ -228,7 +231,8 @@
       "max": 255,
       "step": 5,
       "device": "motor",
-      "required": false
+      "required": false,
+      "test": { "kind": "hold", "device": "motor" }
     },
     {
       "key": "backgroundKeepAlive",
