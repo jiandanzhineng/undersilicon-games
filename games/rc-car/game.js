@@ -24,6 +24,13 @@
     var n = Number(v);
     return Number.isFinite(n) ? n.toFixed(digits == null ? 1 : digits) : '--';
   }
+  function fmtSavedAt(ms) {
+    var n = Number(ms);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    var d = new Date(n);
+    function p2(v) { return String(v).padStart(2, '0'); }
+    return p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes());
+  }
 
   var CMD_LABEL = { forward: '前进', backward: '后退', left: '左转', right: '右转', stand: '立起来', prone: '爬下' };
   var CMD_GLYPH = { forward: '▲', backward: '▼', left: '◀', right: '▶', stand: '⤒', prone: '⤓' };
@@ -230,7 +237,60 @@
   var shockBaseline = false;
   var voiceEnabled = true;
   var flashTimer = null;
-  var ui = { levelMax: 0, cmdKey: '', deadlineMs: 0, cmdTotal: 1 };
+  var ui = { levelMax: 0, cmdKey: '', deadlineMs: 0, cmdTotal: 1, calibSec: 0 };
+  // ---- 上次校准本地保存（仅主机端读写 localStorage，失败退回内存） ----
+  var STORAGE_KEY = 'rc-car:lastCalibration';
+  var toastTimer = null;
+  var lastStoredCalibAtMs = 0;
+  var wasWaitCalib = false;
+  var offeredCalibKey = '';
+
+  function memoryStorage() {
+    var map = {};
+    return {
+      getItem: function (k) { return Object.prototype.hasOwnProperty.call(map, k) ? map[k] : null; },
+      setItem: function (k, v) { map[k] = String(v); },
+      removeItem: function (k) { delete map[k]; }
+    };
+  }
+
+  function safeStorage() {
+    try {
+      var st = window.localStorage;
+      st.setItem('__rc_probe__', '1');
+      st.removeItem('__rc_probe__');
+      return st;
+    } catch (_) {
+      return memoryStorage();
+    }
+  }
+
+  var storage = null;
+
+  function getStorage() {
+    if (!storage) storage = safeStorage();
+    return storage;
+  }
+
+  function loadSavedCalib() {
+    try {
+      var raw = getStorage().getItem(STORAGE_KEY);
+      if (!raw) return null;
+      var data = JSON.parse(raw);
+      if (!data || typeof data !== 'object' || data.version !== 1) return null;
+      return data;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function storeSavedCalib(cal) {
+    if (!cal || typeof cal !== 'object') return;
+    savedCalib = cal;
+    try { getStorage().setItem(STORAGE_KEY, JSON.stringify(cal)); } catch (_) {}
+  }
+
+  var savedCalib = null;
 
   function setConn(state) {
     var el = $('#connText');
@@ -570,6 +630,145 @@
     if (banner) banner.classList.toggle('violating', !!(s && s.command && s.command.status === 'violating'));
   }
 
+  function showToast(msg) {
+    var el = $('#toast');
+    if (!el || !msg) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      el.classList.remove('show');
+      toastTimer = null;
+    }, 1500);
+  }
+
+  // 按键无效原因提示（与 isCmdAllowed 的判断顺序对应）
+  function blockedHint(cmd, s) {
+    if (!s) return t('等待宿主连接');
+    if (s.ended) return t('游戏已结束');
+    if (!s.running) return t('游戏未开始');
+    if (s.paused) return t('已暂停');
+    if (s.phase === 'WAIT_CALIB' || s.phase === 'COUNTDOWN' || s.phase === 'CALIBRATING') return t('请先完成校准');
+    var posture = s.posture === 'standing' ? 'standing' : 'prone';
+    var curCmd = s.command && s.command.cmd ? String(s.command.cmd) : '';
+    if ((cmd === 'forward' || cmd === 'backward') && posture === 'standing') return t('直立时不能爬行');
+    if (cmd === 'stand' && (curCmd === 'stand' || (posture === 'standing' && curCmd !== 'prone'))) return t('已经直立了');
+    if (cmd === 'prone' && (curCmd === 'prone' || (posture === 'prone' && curCmd !== 'stand'))) return t('已经在趴姿了');
+    return t('当前无法执行该指令');
+  }
+
+  // 按键无效原因（发给核心 press-ignored 的 reason，核心会加 ui- 前缀记录）
+  function blockedReason(cmd, s) {
+    if (!s || !s.running) return 'not-running';
+    if (s.ended) return 'ended';
+    if (s.paused) return 'paused';
+    if (s.phase === 'WAIT_CALIB') return 'wait-calib';
+    if (s.phase === 'COUNTDOWN' || s.phase === 'CALIBRATING') return 'calibrating';
+    var posture = s.posture === 'standing' ? 'standing' : 'prone';
+    var curCmd = s.command && s.command.cmd ? String(s.command.cmd) : '';
+    if ((cmd === 'forward' || cmd === 'backward') && posture === 'standing') return 'standing';
+    if (cmd === 'stand' && (curCmd === 'stand' || (posture === 'standing' && curCmd !== 'prone'))) return 'already-standing';
+    if (cmd === 'prone' && (curCmd === 'prone' || (posture === 'prone' && curCmd !== 'stand'))) return 'already-prone';
+    return 'blocked';
+  }
+
+  function renderCalibOverlay(s, extraMs) {
+    var overlay = $('#calibOverlay');
+    if (!overlay) return;
+    var phase = s ? s.phase : '';
+    var show = !!(s && s.running && !s.ended
+      && (phase === 'WAIT_CALIB' || phase === 'COUNTDOWN' || phase === 'CALIBRATING'));
+    overlay.classList.toggle('hidden', !show);
+    if (!show) {
+      ui.calibSec = 0;
+      return;
+    }
+    var can = !!bridge && authorized;
+    var enabled = can && !!s.running && !s.ended;
+    var pausedRow = $('#calibPausedRow');
+    if (pausedRow) pausedRow.classList.toggle('hidden', !s.paused);
+    var pauseBtn = $('#calibPauseBtn');
+    if (pauseBtn) {
+      pauseBtn.disabled = !enabled;
+      pauseBtn.textContent = t(s.paused ? '继续' : '暂停');
+    }
+    var stopBtn = $('#calibStopBtn');
+    if (stopBtn) stopBtn.disabled = !enabled;
+    var waitView = $('#calibWaitView');
+    var countdownView = $('#calibCountdownView');
+    var calibratingView = $('#calibCalibratingView');
+    if (waitView) waitView.classList.toggle('hidden', phase !== 'WAIT_CALIB');
+    if (countdownView) countdownView.classList.toggle('hidden', phase !== 'COUNTDOWN');
+    if (calibratingView) calibratingView.classList.toggle('hidden', phase !== 'CALIBRATING');
+    if (phase === 'WAIT_CALIB') {
+      renderCalibWait(s, enabled);
+      return;
+    }
+    ui.calibSec = phase === 'COUNTDOWN' ? ui.calibSec : 0;
+    if (phase === 'COUNTDOWN') renderCalibCountdown(s, extraMs || 0);
+    else renderCalibProgress(s, extraMs || 0);
+  }
+
+  function renderCalibWait(s, enabled) {
+    var tiltWarn = $('#calibTiltWarn');
+    if (tiltWarn) {
+      var hasTilt = s.calibInvalidTiltDeg != null;
+      tiltWarn.textContent = hasTilt
+        ? t('姿态和校准时相差太大（{deg}°），请重新校准', { deg: fmtNum(s.calibInvalidTiltDeg, 1) })
+        : '';
+      tiltWarn.classList.toggle('hidden', !hasTilt);
+    }
+    var rejectWarn = $('#calibRejectWarn');
+    if (rejectWarn) rejectWarn.classList.toggle('hidden', !s.savedCalibRejected);
+    var startBtn = $('#calibStartBtn');
+    if (startBtn) startBtn.disabled = !enabled;
+    var savedWrap = $('#calibSavedWrap');
+    var blocked = s.savedCalibBlockedReason === 'addon';
+    var hasSaved = !!s.savedCalibAvailable;
+    if (savedWrap) savedWrap.classList.toggle('hidden', !(hasSaved || blocked));
+    var useSaved = $('#calibUseSavedBtn');
+    if (useSaved) {
+      if (blocked) {
+        useSaved.disabled = true;
+        useSaved.classList.add('is-blocked');
+        useSaved.textContent = t('附加规则开启时需要重新校准（采压力基线）');
+      } else {
+        useSaved.disabled = !enabled;
+        useSaved.classList.remove('is-blocked');
+        var at = fmtSavedAt(s.savedCalibAtMs);
+        useSaved.textContent = at
+          ? t('使用上次校准（{time}）', { time: at })
+          : t('使用上次校准');
+      }
+    }
+    var note = $('#calibSavedNote');
+    if (note) note.classList.toggle('hidden', blocked);
+  }
+
+  function renderCalibCountdown(s, extraMs) {
+    var num = $('#calibCountdownNum');
+    if (!num) return;
+    var remain = Math.max(0, (Number(s.calibCountdownRemainMs) || 0) - (s.paused ? 0 : extraMs));
+    var sec = Math.max(1, Math.ceil(remain / 1000));
+    if (sec !== ui.calibSec) {
+      ui.calibSec = sec;
+      num.textContent = String(sec);
+      num.classList.remove('pop');
+      try { if (typeof num.offsetWidth === 'number') void num.offsetWidth; } catch (_) {}
+      num.classList.add('pop');
+    }
+  }
+
+  function renderCalibProgress(s, extraMs) {
+    var total = Number(s.calibTotalMs) || 0;
+    var remain = Math.max(0, (Number(s.calibRemainMs) || 0) - (s.paused ? 0 : extraMs));
+    var frac = total > 0 ? clamp(1 - remain / total, 0, 1) : 0;
+    var bar = $('#calibProgressBar');
+    if (bar) bar.style.width = (frac * 100).toFixed(1) + '%';
+    var retry = $('#calibRetryText');
+    if (retry) retry.classList.toggle('hidden', !((Number(s.calibRetries) || 0) > 0));
+  }
+
   function renderDir(s) {
     var panel = $('#dirPanel');
     if (!panel) return;
@@ -609,6 +808,7 @@
 
   function renderSnapshot(s) {
     renderPrompt(s);
+    renderCalibOverlay(s, 0);
     renderCompass(s);
     renderHeadingWarn(s);
     renderEnergy(s);
@@ -624,7 +824,42 @@
     if (text) text.textContent = t('连接中断，正在重连');
     var banner = $('#promptBanner');
     if (banner) banner.classList.remove('violating');
+    renderCalibOverlay(null, 0);
     updateControls(null);
+  }
+
+  // 主机端：保存最新校准，进入 WAIT_CALIB 时把本地保存的上次校准提供给核心（每次进入发一次）
+  function handleHostCalibration(snapshot) {
+    if (!bridge || bridge.mode !== 'host') return;
+    var cal = snapshot && snapshot.lastCalibration;
+    if (cal && typeof cal === 'object') {
+      var calAt = Number(cal.savedAtMs) || 0;
+      if (calAt > 0 && calAt !== lastStoredCalibAtMs) {
+        lastStoredCalibAtMs = calAt;
+        storeSavedCalib(cal);
+      }
+    }
+    var waiting = !!(snapshot && snapshot.running && !snapshot.ended && snapshot.phase === 'WAIT_CALIB');
+    if (!waiting) {
+      wasWaitCalib = false;
+      offeredCalibKey = '';
+      return;
+    }
+    if (!wasWaitCalib) {
+      wasWaitCalib = true;
+      offeredCalibKey = '';
+    }
+    // 附加规则开启时不提供复用（需要重新校准采压力基线）
+    if (snapshot.addon && Number(snapshot.addon.mode) > 0) return;
+    if (!savedCalib) savedCalib = loadSavedCalib();
+    if (!savedCalib || savedCalib.version !== 1) return;
+    var atMs = Number(savedCalib.savedAtMs) || 0;
+    if (!(atMs > 0)) return;
+    if (snapshot.savedCalibAvailable && Number(snapshot.savedCalibAtMs) === atMs) return;
+    var key = String(snapshot.startedAtMs || 0) + ':' + atMs;
+    if (offeredCalibKey === key) return;
+    offeredCalibKey = key;
+    send('offer-saved-calib', { calibration: savedCalib });
   }
 
   function onSnapshot(status, snapshot) {
@@ -650,12 +885,16 @@
       lastViolationAt = 0;
       shockBaseline = false;
       ui.cmdKey = '';
+      wasWaitCalib = false;
+      offeredCalibKey = '';
+      lastStoredCalibAtMs = 0;
     }
     lastSnapshot = snapshot;
     voiceEnabled = snapshot.voiceEnabled !== false;
     voicePlayer.setEnabled(voiceEnabled);
     handleVoice(snapshot);
     handleShockFlash(snapshot);
+    handleHostCalibration(snapshot);
     renderSnapshot(snapshot);
     updateControls(snapshot);
   }
@@ -700,9 +939,17 @@
     setPressed(cmd, false);
   }
 
+  function sendBlockedPress(cmd, s) {
+    send('press-ignored', { cmd: cmd, reason: blockedReason(cmd, s) });
+    showToast(blockedHint(cmd, s));
+  }
+
   function tapPosture(cmd) {
     if (!bridge || !authorized) return;
-    if (!isCmdAllowed(cmd, lastSnapshot)) return;
+    if (!isCmdAllowed(cmd, lastSnapshot)) {
+      sendBlockedPress(cmd, lastSnapshot);
+      return;
+    }
     if (active.cmd) clearActiveLocal();
     active.seq += 1;
     send('press', { cmd: cmd, seq: active.seq });
@@ -724,7 +971,10 @@
 
   function press(cmd, source, key, pointerId) {
     if (!bridge || !authorized) return;
-    if (!isCmdAllowed(cmd, lastSnapshot)) return;
+    if (!isCmdAllowed(cmd, lastSnapshot)) {
+      sendBlockedPress(cmd, lastSnapshot);
+      return;
+    }
     if (POSTURE_CMDS[cmd]) {
       tapPosture(cmd);
       return;
@@ -766,7 +1016,11 @@
     if (active.cmd && (!can || !isCmdAllowed(active.cmd, s))) release();
     $$('[data-cmd]').forEach(function (btn) {
       var cmd = btn.getAttribute('data-cmd');
-      btn.disabled = !can || !isCmdAllowed(cmd, s);
+      var allowed = can && isCmdAllowed(cmd, s);
+      // 不用 disabled 属性：禁用的方向键仍要能收到 pointerdown 并发送一次 press 让核心记录原因
+      btn.disabled = false;
+      btn.classList.toggle('is-disabled', !allowed);
+      btn.setAttribute('aria-disabled', allowed ? 'false' : 'true');
     });
     var shock = $('#shockBtn');
     if (shock) {
@@ -806,6 +1060,7 @@
       var pt = $('#promptText');
       if (pt) pt.textContent = countdownText(s, extra);
     }
+    renderCalibOverlay(s, extra);
     renderCompass(s);
     var readyAt = Number(s.manualShockReadyAtMs) || 0;
     var left = Math.max(0, readyAt - now);
@@ -819,7 +1074,6 @@
       var cmd = btn.getAttribute('data-cmd');
       btn.addEventListener('pointerdown', function (e) {
         if (e.pointerType === 'mouse' && e.button !== 0) return;
-        if (btn.disabled) return;
         e.preventDefault();
         if (POSTURE_CMDS[cmd]) {
           tapPosture(cmd);
@@ -829,7 +1083,7 @@
         press(cmd, 'pointer', '', e.pointerId);
       });
       btn.addEventListener('click', function (e) {
-        if (e.detail === 0 && !btn.disabled && POSTURE_CMDS[cmd]) tapPosture(cmd);
+        if (e.detail === 0 && POSTURE_CMDS[cmd]) tapPosture(cmd);
       });
       var up = function (e) {
         if (active.source === 'pointer' && active.pointerId === e.pointerId) release();
@@ -861,6 +1115,27 @@
     if (stopBtn) {
       stopBtn.addEventListener('click', function () {
         if (!stopBtn.disabled) triggerStop();
+      });
+    }
+    var calibStart = $('#calibStartBtn');
+    if (calibStart) calibStart.addEventListener('click', function () { send('recalibrate'); });
+    var calibUse = $('#calibUseSavedBtn');
+    if (calibUse) {
+      calibUse.addEventListener('click', function () {
+        if (!calibUse.disabled) send('use-saved-calib');
+      });
+    }
+    var calibStop = $('#calibStopBtn');
+    if (calibStop) {
+      calibStop.addEventListener('click', function () {
+        if (!calibStop.disabled) triggerStop();
+      });
+    }
+    var calibPause = $('#calibPauseBtn');
+    if (calibPause) {
+      calibPause.addEventListener('click', function () {
+        if (calibPause.disabled) return;
+        send(lastSnapshot && lastSnapshot.paused ? 'resume' : 'pause');
       });
     }
 

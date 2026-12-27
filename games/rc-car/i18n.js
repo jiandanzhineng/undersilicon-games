@@ -71,7 +71,27 @@
       "磁场受干扰或未校准，方向偏离判定已暂停": "Magnetic interference or uncalibrated: heading check paused",
       "姿态信号波动，正在等待航向稳定": "Attitude signal unstable: waiting for heading to settle",
       "高": "High",
-      "低": "Low"
+      "低": "Low",
+      "先校准姿态": "Calibrate posture first",
+      "手和膝盖着地趴好": "Get on hands and knees",
+      "DAN01 绑紧在后腰或背上": "Strap the DAN01 tightly to your lower back or back",
+      "准备好后点下方按钮，倒计时内保持趴姿。": "Tap the button below when ready and hold the position during the countdown.",
+      "使用上次校准（{time}）": "Use last calibration ({time})",
+      "使用上次校准": "Use last calibration",
+      "腕带位置和戴法要和上次一样": "Wear the strap in the same position and the same way as last time.",
+      "姿态和校准时相差太大（{deg}°），请重新校准": "Posture differs too much from calibration ({deg}°). Please recalibrate.",
+      "当前姿态和上次校准不一致，请重新校准": "Current posture does not match the last calibration. Please recalibrate.",
+      "保持趴姿，马上开始校准": "Hold the position. Calibration starts soon.",
+      "校准中，别动": "Calibrating, hold still",
+      "检测到移动，重新计时": "Movement detected, restarting timer",
+      "请先完成校准": "Complete calibration first",
+      "直立时不能爬行": "Cannot crawl while standing",
+      "已经直立了": "Already standing",
+      "已经在趴姿了": "Already prone",
+      "当前无法执行该指令": "Cannot run this command right now",
+      "游戏未开始": "Game not started",
+      "游戏已结束": "Game ended",
+      "附加规则开启时需要重新校准（采压力基线）": "Recalibration is required when an add-on rule is on (to capture the pressure baseline)"
     }
   });
 })(typeof window !== 'undefined' ? window : this);
