@@ -647,6 +647,7 @@ describe('参数', () => {
       calibSec: 3,
       calibCountdownSec: 5,
       voiceEnabled: true,
+      testMode: false,
       motionAccelStd: 0.15,
       motionGyroDps: 20,
       headingTolerance: 35,
@@ -1369,23 +1370,24 @@ describe('v1.0.2 起趴姿态、动作限制与急停', () => {
 
     // 2) A 端（remote）：趴姿/直立切换时按钮状态、E/C 点按、直立禁前后键、Escape 急停
     const remoteApp = mountGame('remote');
+    const cmdDisabled = (cmd) => remoteApp.cmdByName[cmd].classList.contains('is-disabled');
     remoteApp.push({ authorized: true }, { running: true, ended: false, paused: false, phase: 'STOPPED', posture: 'prone', tiltDeg: 3.4, startedAtMs: 200 });
-    expect(remoteApp.cmdByName.stand.disabled).toBe(false);
-    expect(remoteApp.cmdByName.prone.disabled).toBe(true);
-    expect(remoteApp.cmdByName.forward.disabled).toBe(false);
+    expect(cmdDisabled('stand')).toBe(false);
+    expect(cmdDisabled('prone')).toBe(true);
+    expect(cmdDisabled('forward')).toBe(false);
     expect(remoteApp.elements.get('#postureValue').textContent).toBe('趴姿');
     expect(remoteApp.elements.get('#tiltValue').textContent).toBe('3.4°');
 
     remoteApp.keyDown('KeyE');
     expect(remoteApp.sent[remoteApp.sent.length - 1]).toEqual({ action: 'press', payload: { cmd: 'stand', seq: 1 } });
 
-    // 进入直立：forward/backward/stand 禁用，W/S 按键不发指令，left 与 prone 可用
+    // 进入直立：forward/backward/stand 禁用，W/S 按键仍会发 press 但带提示，left 与 prone 可用
     remoteApp.push({ authorized: true }, { running: true, ended: false, paused: false, phase: 'STOPPED', posture: 'standing', tiltDeg: 70.5, startedAtMs: 200 });
-    expect(remoteApp.cmdByName.forward.disabled).toBe(true);
-    expect(remoteApp.cmdByName.backward.disabled).toBe(true);
-    expect(remoteApp.cmdByName.stand.disabled).toBe(true);
-    expect(remoteApp.cmdByName.left.disabled).toBe(false);
-    expect(remoteApp.cmdByName.prone.disabled).toBe(false);
+    expect(cmdDisabled('forward')).toBe(true);
+    expect(cmdDisabled('backward')).toBe(true);
+    expect(cmdDisabled('stand')).toBe(true);
+    expect(cmdDisabled('left')).toBe(false);
+    expect(cmdDisabled('prone')).toBe(false);
     expect(remoteApp.elements.get('#postureValue').textContent).toBe('直立');
     expect(remoteApp.elements.get('#tiltValue').textContent).toBe('70.5°');
     expect(remoteApp.elements.get('#dtPosture').textContent).toBe('直立');
@@ -1394,7 +1396,11 @@ describe('v1.0.2 起趴姿态、动作限制与急停', () => {
     const countBefore = remoteApp.sent.length;
     remoteApp.keyDown('KeyW');
     remoteApp.keyDown('ArrowDown');
-    expect(remoteApp.sent).toHaveLength(countBefore);
+    expect(remoteApp.sent).toHaveLength(countBefore + 2);
+    expect(remoteApp.sent[remoteApp.sent.length - 1]).toEqual({
+      action: 'press-ignored', payload: { cmd: 'backward', reason: 'standing' },
+    });
+    expect(remoteApp.elements.get('#toast').textContent).toBe('直立时不能爬行');
 
     remoteApp.keyDown('KeyC');
     expect(remoteApp.sent[remoteApp.sent.length - 1]).toEqual({ action: 'press', payload: { cmd: 'prone', seq: 2 } });
@@ -1411,8 +1417,8 @@ describe('v1.0.2 起趴姿态、动作限制与急停', () => {
     expect(remoteApp.elements.get('#recalBtn').textContent).toBe('开始校准');
     expect(remoteApp.elements.get('#phaseText').textContent).toBe('等待校准');
     expect(remoteApp.elements.get('#promptText').textContent).toContain('准备好后点「开始校准」');
-    expect(remoteApp.cmdByName.forward.disabled).toBe(true);
-    expect(remoteApp.cmdByName.stand.disabled).toBe(true);
+    expect(cmdDisabled('forward')).toBe(true);
+    expect(cmdDisabled('stand')).toBe(true);
     expect(remoteApp.elements.get('#shockBtn').disabled).toBe(true);
     remoteApp.elements.get('#recalBtn').click();
     expect(remoteApp.sent[remoteApp.sent.length - 1]).toEqual({ action: 'recalibrate', payload: {} });
@@ -1423,7 +1429,7 @@ describe('v1.0.2 起趴姿态、动作限制与急停', () => {
     });
     expect(remoteApp.elements.get('#recalBtn').textContent).toBe('重新校准');
     expect(remoteApp.elements.get('#promptText').textContent).toContain('秒后开始校准');
-    expect(remoteApp.cmdByName.forward.disabled).toBe(true);
+    expect(cmdDisabled('forward')).toBe(true);
 
     remoteApp.push({ authorized: true }, {
       running: true, ended: false, paused: false, phase: 'WAIT_CALIB', posture: 'prone',
@@ -3166,5 +3172,1060 @@ describe('v1.0.11 主动校准、倒计时与基准失效保护', () => {
     stepLoop(core, 10050, 13000, () => still({ pressure: 5 }));
     expect(core.snapshot().addon.baseline).toBeCloseTo(5, 1);
     expect(core.snapshot().stats.violations).toBeGreaterThan(0);
+  });
+});
+
+describe('v1.0.12 醒目校准浮层与复用上次校准', () => {
+  function savedCalib(extra = {}) {
+    return {
+      version: 1,
+      savedAtMs: 1700000000000,
+      quatGravity: [0, 0, 1],
+      gravity: [0, 0, 1],
+      accelStd: 0.01,
+      gyroMean: 0.2,
+      ...extra,
+    };
+  }
+  function startWaiting(params = {}) {
+    const core = new RcCarCore({ params });
+    core.start(0);
+    return core;
+  }
+
+  test('lastCalibration 快照字段：version/savedAtMs/数值保留 4 位小数且为副本', () => {
+    const core = calibrated();
+    const snap = core.snapshot();
+    expect(Object.keys(snap.lastCalibration).sort()).toEqual(
+      ['accelStd', 'gravity', 'gyroMean', 'quatGravity', 'savedAtMs', 'version'],
+    );
+    expect(snap.lastCalibration).toMatchObject({ version: 1, savedAtMs: 3000 });
+    expect(snap.lastCalibration.accelStd).toBeCloseTo(0, 4);
+    expect(snap.lastCalibration.gyroMean).toBeCloseTo(0.1875, 4);
+    expect(snap.lastCalibration.quatGravity).toEqual([0, 0, 1]);
+    expect(snap.lastCalibration.gravity).toEqual([0, 0, 1]);
+    const copy = core.snapshot();
+    copy.lastCalibration.quatGravity[0] = 9;
+    expect(core.snapshot().lastCalibration.quatGravity[0]).toBe(0);
+    expect(startWaiting().snapshot().lastCalibration).toBeNull();
+  });
+
+  test('offer/use-saved-calib：0 次校准采样直接进入 STOPPED，基线取保存值且 120° 保护照常', () => {
+    const core = startWaiting();
+    core.step({ nowMs: 50, events: imuEvents(still()) });
+    const offer = core.action('offer-saved-calib', { calibration: savedCalib() }, 100);
+    expect(offer.ok).toBe(true);
+    expect(offer.snapshot.savedCalibAvailable).toBe(true);
+    expect(offer.snapshot.savedCalibAtMs).toBe(1700000000000);
+    expect(offer.logs[0]).toMatchObject({ level: 'info', message: '已收到上次校准数据' });
+    expect(offer.logs[0].detail).toMatchObject({ event: 'calibration', action: 'offer', savedAtMs: 1700000000000 });
+
+    const use = core.action('use-saved-calib', {}, 150);
+    expect(use.ok).toBe(true);
+    expect(use.snapshot.phase).toBe('STOPPED');
+    expect(use.snapshot.prompt).toEqual({ key: 'calib_done', seq: 1 });
+    expect(use.snapshot.posture).toBe('prone');
+    expect(use.snapshot.calibRetries).toBe(0);
+    expect(core.rt.calibAccel).toEqual([]);
+    expect(core.rt.calibEndMs).toBe(0);
+    expect(core.rt.baseline).toMatchObject({
+      accelStd: 0.01, gyroMean: 0.2, quatGravity: [0, 0, 1], gravity: [0, 0, 1], pressure: null,
+    });
+    const reuseLog = use.logs.find((row) => row.detail && row.detail.action === 'reuse');
+    expect(reuseLog).toMatchObject({ level: 'info', message: '已使用上次校准' });
+    expect(reuseLog.detail).toMatchObject({
+      event: 'calibration', action: 'reuse', savedAtMs: 1700000000000, tiltDeg: 0,
+    });
+    // 复用后 120° 基准失效保护照常生效
+    const runs = stepTilted(core, 200, 3000, () => tiltedSample(130));
+    expect(core.snapshot().phase).toBe('WAIT_CALIB');
+    expect(core.snapshot().calibInvalidTiltDeg).toBeGreaterThan(120);
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+  });
+
+  test('use-saved-calib 姿态不一致：savedCalibRejected=true、warn 日志且不改变阶段', () => {
+    const core = startWaiting();
+    core.action('offer-saved-calib', { calibration: savedCalib() }, 50);
+    core.step({ nowMs: 100, events: tiltedEvents(tiltedSample(60)) });
+    const res = core.action('use-saved-calib', {}, 150);
+    expect(res.ok).toBe(true);
+    expect(res.snapshot.phase).toBe('WAIT_CALIB');
+    expect(res.snapshot.savedCalibRejected).toBe(true);
+    expect(res.snapshot.savedCalibAvailable).toBe(true);
+    expect(core.rt.baseline.quatGravity).toBeNull();
+    const warn = res.logs.find((row) => row.detail && row.detail.action === 'reuse-rejected');
+    expect(warn.level).toBe('warn');
+    expect(warn.message).toMatch(/^当前姿态和上次校准不一致（.+°），请重新校准$/);
+    expect(warn.detail).toMatchObject({
+      event: 'calibration', action: 'reuse-rejected', thresholdDeg: 45, savedAtMs: 1700000000000,
+    });
+    expect(warn.detail.tiltDeg).toBeGreaterThan(45);
+    // 点开始校准清掉拒绝标记
+    const recal = core.action('recalibrate', {}, 200);
+    expect(recal.snapshot.savedCalibRejected).toBe(false);
+    expect(recal.snapshot.phase).toBe('COUNTDOWN');
+  });
+
+  test('offer/use-saved-calib：非 WAIT_CALIB 阶段拒绝、非法数据拒绝、IMU 未就绪拒绝', () => {
+    const done = calibrated();
+    expect(done.action('offer-saved-calib', { calibration: savedCalib() }, 3100).ok).toBe(false);
+    expect(done.action('use-saved-calib', {}, 3100).ok).toBe(false);
+    const waiting = startWaiting();
+    waiting.action('recalibrate', {}, 100);
+    expect(waiting.action('offer-saved-calib', { calibration: savedCalib() }, 150).ok).toBe(false);
+    expect(waiting.snapshot().savedCalibAvailable).toBe(false);
+
+    const core = startWaiting();
+    const bads = [
+      null,
+      {},
+      savedCalib({ version: 2 }),
+      savedCalib({ savedAtMs: 0 }),
+      savedCalib({ quatGravity: [0, 0], gravity: null }),
+      savedCalib({ quatGravity: [0, 0, '1'] }),
+      savedCalib({ quatGravity: [0, 0, 0.1], gravity: null }),
+      savedCalib({ quatGravity: null, gravity: null }),
+      savedCalib({ quatGravity: null }),
+      savedCalib({ accelStd: -1 }),
+      savedCalib({ gyroMean: Number.NaN }),
+    ];
+    for (const calibration of bads) {
+      const r = core.action('offer-saved-calib', { calibration }, 100);
+      expect(r.ok).toBe(false);
+      expect(r.code).toBe('INVALID_ACTION');
+    }
+    expect(core.snapshot().savedCalibAvailable).toBe(false);
+    expect(core.action('use-saved-calib', {}, 100).ok).toBe(false);
+    core.action('offer-saved-calib', { calibration: savedCalib() }, 150);
+    const noImu = core.action('use-saved-calib', {}, 200);
+    expect(noImu.ok).toBe(false);
+    expect(noImu.code).toBe('INVALID_STATE');
+    expect(noImu.logs[0]).toMatchObject({ level: 'warn', message: '姿态数据未就绪，请稍候再试' });
+    expect(noImu.logs[0].detail).toMatchObject({ reason: 'imu-not-ready', sensorOnline: false });
+    // 只有 accel 的数据被拒；带 quat 的数据在收到 quat 后可复用
+    const accelOnly = core.action('offer-saved-calib', { calibration: savedCalib({ quatGravity: null }) }, 250);
+    expect(accelOnly.ok).toBe(false);
+    expect(accelOnly.code).toBe('INVALID_ACTION');
+    core.step({ nowMs: 300, events: imuEvents(still()) });
+    const useReady = core.action('use-saved-calib', {}, 350);
+    expect(useReady.ok).toBe(true);
+    expect(useReady.snapshot.phase).toBe('STOPPED');
+  });
+
+  test('暂停时按方向键：返回 PAUSED 并写 command ignore 日志（reason=paused）', () => {
+    const core = calibrated();
+    core.pause(3100);
+    const res = core.action('press', { cmd: 'forward' }, 3200);
+    expect(res.ok).toBe(false);
+    expect(res.code).toBe('PAUSED');
+    expect(res.logs).toHaveLength(1);
+    expect(res.logs[0]).toMatchObject({ level: 'info', message: '已暂停，忽略指令' });
+    expect(res.logs[0].detail).toMatchObject({
+      event: 'command', action: 'ignore', cmd: 'forward', reason: 'paused', phase: 'STOPPED',
+    });
+    expect(core.snapshot().logs[0].message).toBe('已暂停，忽略指令');
+    expect(core.snapshot().stats.commands).toBe(0);
+  });
+
+  test('use-saved-calib 姿态数据未就绪（旧 quat 或待确认突跳）拒绝并记录原因', () => {
+    const core = startWaiting();
+    core.action('offer-saved-calib', { calibration: savedCalib() }, 50);
+    core.step({ nowMs: 50, events: imuEvents(still()) });
+    const stale = core.action('use-saved-calib', {}, 400);
+    expect(stale.ok).toBe(true);
+    expect(stale.snapshot.phase).toBe('WAIT_CALIB');
+    expect(stale.snapshot.savedCalibRejected).toBe(false);
+    expect(core.rt.baseline.quatGravity).toBeNull();
+    const warn = stale.logs.find((row) => row.detail && row.detail.action === 'reuse-rejected');
+    expect(warn).toMatchObject({ level: 'warn', message: '姿态数据未就绪，请稍候再试' });
+    expect(warn.detail).toMatchObject({ reason: 'imu-not-ready' });
+    expect(warn.detail.quatAgeMs).toBeGreaterThan(300);
+
+    // 新 quat 到了，但下一帧疑似突跳（quatGravity 未确认，lastQuatGravity 已更新）
+    core.step({ nowMs: 450, events: imuEvents(still()) });
+    core.step({ nowMs: 500, events: tiltedEvents(tiltedSample(30)) });
+    const jump = core.action('use-saved-calib', {}, 520);
+    expect(jump.snapshot.phase).toBe('WAIT_CALIB');
+    expect(jump.snapshot.savedCalibRejected).toBe(false);
+    const jumpWarn = jump.logs.find((row) => row.detail && row.detail.action === 'reuse-rejected');
+    expect(jumpWarn.message).toBe('姿态数据未就绪，请稍候再试');
+    expect(jumpWarn.detail.reason).toBe('imu-not-ready');
+    expect(jumpWarn.detail.jumpDeg).toBeGreaterThanOrEqual(5);
+    // 下一帧同姿态确认后（无突跳）夹角 30° 在阈值内，复用成功
+    core.step({ nowMs: 550, events: tiltedEvents(tiltedSample(30)) });
+    const ok = core.action('use-saved-calib', {}, 570);
+    expect(ok.snapshot.phase).toBe('STOPPED');
+    expect(ok.snapshot.savedCalibRejected).toBe(false);
+  });
+
+  test('只有 accel 的数据不可复用；复用后立即左转 30° 判定通过且不电击', () => {
+    const core = startWaiting({ reactionSec: 3, turnDeg: 20 });
+    const accelOnly = core.action('offer-saved-calib', {
+      calibration: savedCalib({ quatGravity: null }),
+    }, 50);
+    expect(accelOnly.ok).toBe(false);
+    expect(accelOnly.code).toBe('INVALID_ACTION');
+    expect(accelOnly.snapshot.savedCalibAvailable).toBe(false);
+
+    core.step({ nowMs: 50, events: imuEvents(still()) });
+    core.action('offer-saved-calib', { calibration: savedCalib() }, 100);
+    const use = core.action('use-saved-calib', {}, 150);
+    expect(use.ok).toBe(true);
+    expect(use.snapshot.phase).toBe('STOPPED');
+    expect(core.rt.headingAnchorQuat).not.toBeNull();
+    const press = core.action('press', { cmd: 'left' }, 200);
+    expect(press.snapshot.phase).toBe('TURNING');
+    stepLoop(core, 250, 1700, (t) => still({ deg: Math.min(30, (t - 200) * 0.03) }));
+    core.action('release', { cmd: 'left' }, 1750);
+    const runs = stepLoop(core, 1800, 5200, (t) => still({ deg: Math.min(30, (t - 200) * 0.03) }));
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+    const snap = core.snapshot();
+    expect(snap.stats.violations).toBe(0);
+    expect(snap.stats.completed).toBe(1);
+    expect(snap.phase).toBe('STOPPED');
+  });
+
+  test('press-ignored 只记 ui- 前缀日志：不建立指令、不改状态、不出 effects（暂停中也可记录）', () => {
+    const core = calibrated();
+    const before = JSON.stringify(core.snapshot().stats);
+    const res = core.action('press-ignored', { cmd: 'forward', reason: 'standing' }, 3100);
+    expect(res.ok).toBe(true);
+    expect(res.effects).toEqual([]);
+    expect(res.snapshot.command).toBeNull();
+    expect(JSON.stringify(res.snapshot.stats)).toBe(before);
+    expect(res.logs[0]).toMatchObject({ level: 'info', message: '忽略指令' });
+    expect(res.logs[0].detail).toMatchObject({
+      event: 'command', action: 'ignore', cmd: 'forward', reason: 'ui-standing', phase: 'STOPPED',
+    });
+    expect(core.action('press-ignored', { cmd: 'fly', reason: 'x' }, 3200).ok).toBe(false);
+    core.pause(3300);
+    const paused = core.action('press-ignored', { cmd: 'stand', reason: 'paused' }, 3400);
+    expect(paused.ok).toBe(true);
+    expect(paused.logs[0].detail).toMatchObject({ cmd: 'stand', reason: 'ui-paused' });
+    expect(paused.snapshot.command).toBeNull();
+    expect(paused.effects).toEqual([]);
+  });
+
+  test('附加规则开启时不提供复用：savedCalibAvailable=false、savedCalibBlockedReason=addon、use 被拒', () => {
+    const core = startWaiting({ addonMode: 1 });
+    expect(core.snapshot().savedCalibBlockedReason).toBe('addon');
+    expect(core.snapshot().savedCalibAvailable).toBe(false);
+    core.step({ nowMs: 50, events: imuEvents(still({ pressure: 10 })) });
+    const offer = core.action('offer-saved-calib', { calibration: savedCalib() }, 100);
+    expect(offer.ok).toBe(true);
+    expect(offer.snapshot.savedCalibAvailable).toBe(false);
+    expect(offer.snapshot.savedCalibBlockedReason).toBe('addon');
+    const use = core.action('use-saved-calib', {}, 150);
+    expect(use.ok).toBe(false);
+    expect(use.code).toBe('INVALID_STATE');
+    expect(use.snapshot.phase).toBe('WAIT_CALIB');
+    expect(core.rt.baseline.quatGravity).toBeNull();
+    // 关闭附加规则后恢复可用
+    core.setParams({ addonMode: 0 });
+    expect(core.snapshot().savedCalibAvailable).toBe(true);
+    expect(core.snapshot().savedCalibBlockedReason).toBeNull();
+    expect(core.action('use-saved-calib', {}, 200).snapshot.phase).toBe('STOPPED');
+  });
+});
+
+describe('v1.0.12 页面：校准浮层、复用上次校准与按键提示', () => {
+  const gameJs = fs.readFileSync(path.join(CORE_DIR, 'game.js'), 'utf8');
+  const vm = require('vm');
+
+  function mountPage(mode, options = {}) {
+    const docListeners = {};
+    const elements = new Map();
+    const store = new Map(Object.entries(options.storage || {}));
+    const localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => { store.set(k, String(v)); },
+      removeItem: (k) => { store.delete(k); },
+    };
+    function makeEl(id) {
+      if (elements.has(id)) return elements.get(id);
+      const listeners = {};
+      const classes = new Set();
+      const attrs = {};
+      const el = {
+        tagName: id.endsWith('Btn') ? 'BUTTON' : 'DIV',
+        disabled: false,
+        textContent: '',
+        innerHTML: '',
+        className: '',
+        style: {},
+        appendChild: () => {},
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+        hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+        closest: () => ({ setAttribute: () => {} }),
+        classList: {
+          add: (c) => classes.add(c),
+          remove: (c) => classes.delete(c),
+          toggle: (c, on) => {
+            const next = on === undefined ? !classes.has(c) : !!on;
+            if (next) classes.add(c); else classes.delete(c);
+            return next;
+          },
+          contains: (c) => classes.has(c),
+        },
+        addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+        trigger: (ev, payload = {}) => (listeners[ev] || []).forEach((fn) => fn({ preventDefault: () => {}, ...payload })),
+        click: () => (listeners.click || []).forEach((fn) => fn({ preventDefault: () => {}, detail: 1 })),
+      };
+      elements.set(id, el);
+      return el;
+    }
+    const cmdBtns = ['forward', 'backward', 'left', 'right', 'stand', 'prone'].map((cmd) => {
+      const btn = makeEl('#cmd-' + cmd);
+      const baseGet = btn.getAttribute;
+      btn.getAttribute = (k) => (k === 'data-cmd' ? cmd : baseGet(k));
+      return btn;
+    });
+    const sent = [];
+    let snapshotCb = null;
+    const bridge = {
+      mode,
+      onSnapshot: (cb) => { snapshotCb = cb; },
+      sendAction: (action, payload) => { sent.push({ action, payload }); return Promise.resolve(); },
+      start: () => {},
+    };
+    const t = (zh, vars) => String(zh).replace(/\{(\w+)\}/g, (m, k) => (vars && vars[k] != null ? String(vars[k]) : m));
+    const context = {
+      window: {
+        GameRuntimeBridge: bridge,
+        localStorage,
+        addEventListener: () => {},
+        matchMedia: () => ({ matches: true }),
+      },
+      GameI18n: { t, locale: () => 'zh', apply: () => {} },
+      document: {
+        readyState: 'complete',
+        hidden: false,
+        createElement: () => makeEl('dyn-' + Math.random()),
+        createElementNS: () => makeEl('svg-' + Math.random()),
+        querySelector: (sel) => makeEl(sel),
+        querySelectorAll: (sel) => (sel === '[data-cmd]' ? cmdBtns : []),
+        addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+        removeEventListener: () => {},
+      },
+      Audio: function Audio() { return { addEventListener: () => {}, removeEventListener: () => {}, play: () => Promise.resolve(), pause: () => {} }; },
+      setInterval: () => 1,
+      clearInterval: () => {},
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      Date, Math, Number, String, Object, Array, JSON, console,
+    };
+    context.window.document = context.document;
+    if (options.brokenStorage) {
+      Object.defineProperty(context.window, 'localStorage', {
+        get() { throw new Error('storage denied'); },
+      });
+    }
+    vm.runInNewContext(gameJs, context);
+    return {
+      sent,
+      store,
+      cmdByName: Object.fromEntries(cmdBtns.map((b) => [b.getAttribute('data-cmd'), b])),
+      el: (sel) => makeEl(sel),
+      push: (status, snap) => snapshotCb(status, snap),
+      keyDown: (code) => (docListeners.keydown || []).forEach((fn) => fn({ code, key: code, repeat: false, target: { tagName: 'BODY' }, preventDefault: () => {} })),
+    };
+  }
+
+  test('WAIT_CALIB 显示浮层与两个按钮，点击发出对应动作，警示条按状态显示', () => {
+    const app = mountPage('remote');
+    app.push({ authorized: true }, {
+      running: true, ended: false, paused: false, phase: 'WAIT_CALIB', posture: 'prone',
+      startedAtMs: 500, calibInvalidTiltDeg: null, savedCalibAvailable: true,
+      savedCalibAtMs: 1700000000000, savedCalibRejected: false,
+    });
+    expect(app.el('#calibOverlay').classList.contains('hidden')).toBe(false);
+    expect(app.el('#calibWaitView').classList.contains('hidden')).toBe(false);
+    expect(app.el('#calibCountdownView').classList.contains('hidden')).toBe(true);
+    expect(app.el('#calibCalibratingView').classList.contains('hidden')).toBe(true);
+    expect(app.el('#calibSavedWrap').classList.contains('hidden')).toBe(false);
+    expect(app.el('#calibUseSavedBtn').textContent).toMatch(/^使用上次校准（\d{2}-\d{2} \d{2}:\d{2}）$/);
+    expect(app.el('#calibUseSavedBtn').disabled).toBe(false);
+    expect(app.el('#calibStartBtn').disabled).toBe(false);
+    expect(app.el('#calibTiltWarn').classList.contains('hidden')).toBe(true);
+    expect(app.el('#calibRejectWarn').classList.contains('hidden')).toBe(true);
+    app.el('#calibStartBtn').click();
+    expect(app.sent[app.sent.length - 1]).toEqual({ action: 'recalibrate', payload: {} });
+    app.el('#calibUseSavedBtn').click();
+    expect(app.sent[app.sent.length - 1]).toEqual({ action: 'use-saved-calib', payload: {} });
+
+    // 没有可用上次校准时隐藏次按钮
+    app.push({ authorized: true }, {
+      running: true, ended: false, paused: false, phase: 'WAIT_CALIB', posture: 'prone',
+      startedAtMs: 500, calibInvalidTiltDeg: 167.2, savedCalibAvailable: false, savedCalibRejected: true,
+    });
+    expect(app.el('#calibSavedWrap').classList.contains('hidden')).toBe(true);
+    expect(app.el('#calibTiltWarn').classList.contains('hidden')).toBe(false);
+    expect(app.el('#calibTiltWarn').textContent).toContain('姿态和校准时相差太大（167.2°），请重新校准');
+    expect(app.el('#calibRejectWarn').classList.contains('hidden')).toBe(false);
+    // 原有 promptBanner 文案保留
+    expect(app.el('#promptText').textContent).toContain('姿态和校准时相差太大');
+  });
+
+  test('COUNTDOWN 显示大数字、CALIBRATING 显示进度与重试提示、STOPPED 隐藏浮层', () => {
+    const app = mountPage('remote');
+    app.push({ authorized: true }, {
+      running: true, ended: false, paused: false, phase: 'COUNTDOWN', posture: 'prone',
+      startedAtMs: 500, calibCountdownRemainMs: 4200,
+    });
+    expect(app.el('#calibOverlay').classList.contains('hidden')).toBe(false);
+    expect(app.el('#calibCountdownView').classList.contains('hidden')).toBe(false);
+    expect(app.el('#calibWaitView').classList.contains('hidden')).toBe(true);
+    expect(app.el('#calibCountdownNum').textContent).toBe('5');
+    expect(app.el('#promptText').textContent).toContain('秒后开始校准');
+    app.push({ authorized: true }, {
+      running: true, ended: false, paused: false, phase: 'COUNTDOWN', posture: 'prone',
+      startedAtMs: 500, calibCountdownRemainMs: 1900,
+    });
+    expect(app.el('#calibCountdownNum').textContent).toBe('2');
+
+    app.push({ authorized: true }, {
+      running: true, ended: false, paused: false, phase: 'CALIBRATING', posture: 'prone',
+      startedAtMs: 500, calibRemainMs: 2000, calibTotalMs: 3000, calibRetries: 1,
+    });
+    expect(app.el('#calibCalibratingView').classList.contains('hidden')).toBe(false);
+    expect(app.el('#calibProgressBar').style.width).toBe('33.3%');
+    expect(app.el('#calibRetryText').classList.contains('hidden')).toBe(false);
+    app.push({ authorized: true }, {
+      running: true, ended: false, paused: false, phase: 'CALIBRATING', posture: 'prone',
+      startedAtMs: 500, calibRemainMs: 500, calibTotalMs: 3000, calibRetries: 0,
+    });
+    expect(app.el('#calibProgressBar').style.width).toBe('83.3%');
+    expect(app.el('#calibRetryText').classList.contains('hidden')).toBe(true);
+
+    app.push({ authorized: true }, {
+      running: true, ended: false, paused: false, phase: 'STOPPED', posture: 'prone', startedAtMs: 500,
+    });
+    expect(app.el('#calibOverlay').classList.contains('hidden')).toBe(true);
+  });
+
+  test('禁用的方向键点击/按键只发送一次 press-ignored 并显示对应提示；未授权完全不发', () => {
+    const remote = mountPage('remote');
+    // 未收到授权快照前：不发
+    remote.keyDown('KeyW');
+    expect(remote.sent).toEqual([]);
+    remote.push({ authorized: true }, {
+      running: true, ended: false, paused: false, phase: 'WAIT_CALIB', posture: 'prone', startedAtMs: 500,
+    });
+    const fwd = remote.cmdByName.forward;
+    expect(fwd.classList.contains('is-disabled')).toBe(true);
+    expect(fwd.getAttribute('aria-disabled')).toBe('true');
+    expect(fwd.disabled).toBe(false);
+    fwd.trigger('pointerdown', { pointerType: 'mouse', button: 0, pointerId: 1 });
+    expect(remote.sent[remote.sent.length - 1]).toEqual({
+      action: 'press-ignored', payload: { cmd: 'forward', reason: 'wait-calib' },
+    });
+    expect(remote.el('#toast').textContent).toBe('请先完成校准');
+    expect(remote.el('#toast').classList.contains('show')).toBe(true);
+    // 不建立按住状态：后续不会定时重发
+    remote.keyDown('KeyW');
+    expect(remote.el('#toast').textContent).toBe('请先完成校准');
+
+    remote.push({ authorized: true }, {
+      running: true, ended: false, paused: true, phase: 'STOPPED', posture: 'prone', startedAtMs: 500,
+    });
+    remote.cmdByName.left.trigger('pointerdown', { pointerType: 'mouse', button: 0, pointerId: 2 });
+    expect(remote.sent[remote.sent.length - 1]).toEqual({
+      action: 'press-ignored', payload: { cmd: 'left', reason: 'paused' },
+    });
+    expect(remote.el('#toast').textContent).toBe('已暂停');
+
+    remote.push({ authorized: true }, {
+      running: true, ended: false, paused: false, phase: 'STOPPED', posture: 'standing', startedAtMs: 500,
+    });
+    remote.cmdByName.forward.trigger('pointerdown', { pointerType: 'mouse', button: 0, pointerId: 3 });
+    expect(remote.sent[remote.sent.length - 1]).toEqual({
+      action: 'press-ignored', payload: { cmd: 'forward', reason: 'standing' },
+    });
+    expect(remote.el('#toast').textContent).toBe('直立时不能爬行');
+    remote.keyDown('KeyE');
+    expect(remote.sent[remote.sent.length - 1]).toEqual({
+      action: 'press-ignored', payload: { cmd: 'stand', reason: 'already-standing' },
+    });
+    expect(remote.el('#toast').textContent).toBe('已经直立了');
+    // 禁用按键从未发出过 press
+    expect(remote.sent.filter((row) => row.action === 'press')).toEqual([]);
+  });
+
+  test('浮层右上角固定暂停/急停按钮：暂停时显示继续，点击发出对应动作', () => {
+    const app = mountPage('remote');
+    app.push({ authorized: true }, {
+      running: true, ended: false, paused: false, phase: 'WAIT_CALIB', posture: 'prone',
+      startedAtMs: 500, calibInvalidTiltDeg: null, savedCalibAvailable: false,
+    });
+    expect(app.el('#calibOverlay').classList.contains('hidden')).toBe(false);
+    expect(app.el('#calibStopBtn').disabled).toBe(false);
+    expect(app.el('#calibPauseBtn').disabled).toBe(false);
+    expect(app.el('#calibPauseBtn').textContent).toBe('暂停');
+    expect(app.el('#calibPausedRow').classList.contains('hidden')).toBe(true);
+    app.el('#calibPauseBtn').click();
+    expect(app.sent[app.sent.length - 1]).toEqual({ action: 'pause', payload: {} });
+    app.el('#calibStopBtn').click();
+    expect(app.sent[app.sent.length - 1]).toEqual({ action: 'stop', payload: {} });
+
+    app.push({ authorized: true }, {
+      running: true, ended: false, paused: true, phase: 'COUNTDOWN', posture: 'prone',
+      startedAtMs: 500, calibCountdownRemainMs: 3000,
+    });
+    expect(app.el('#calibPausedRow').classList.contains('hidden')).toBe(false);
+    expect(app.el('#calibPauseBtn').textContent).toBe('继续');
+    app.el('#calibPauseBtn').click();
+    expect(app.sent[app.sent.length - 1]).toEqual({ action: 'resume', payload: {} });
+
+    const html = fs.readFileSync(path.join(CORE_DIR, 'index.html'), 'utf8');
+    expect(html).toContain('overflow-y:auto');
+    expect(html).toContain('margin:auto');
+    expect(html).toContain('env(safe-area-inset-top)');
+    expect(html).toContain('env(safe-area-inset-right)');
+    expect(html.indexOf('id="calibPauseBtn"')).toBeLessThan(html.indexOf('class="calib-card"'));
+    expect(html.indexOf('id="calibStopBtn"')).toBeLessThan(html.indexOf('class="calib-card"'));
+  });
+
+  test('主机端保存 lastCalibration 到 localStorage，进入 WAIT_CALIB 时 offer 一次；远程端不读写', () => {
+    const cal = {
+      version: 1, savedAtMs: 1700000000000, quatGravity: [0, 0, 1], gravity: [0, 0, 1],
+      accelStd: 0.01, gyroMean: 0.2,
+    };
+    const host = mountPage('host');
+    host.push({}, {
+      running: true, ended: false, paused: false, phase: 'WAIT_CALIB', posture: 'prone',
+      startedAtMs: 1000, savedCalibAvailable: false, savedCalibAtMs: null,
+    });
+    expect(host.sent.filter((row) => row.action === 'offer-saved-calib')).toEqual([]);
+    host.push({}, {
+      running: true, ended: false, paused: false, phase: 'STOPPED', posture: 'prone',
+      startedAtMs: 1000, lastCalibration: cal,
+    });
+    expect(JSON.parse(host.store.get('rc-car:lastCalibration'))).toEqual(cal);
+    // 下一局进入 WAIT_CALIB：发一次 offer
+    host.push({}, {
+      running: true, ended: false, paused: false, phase: 'WAIT_CALIB', posture: 'prone',
+      startedAtMs: 2000, savedCalibAvailable: false, savedCalibAtMs: null,
+    });
+    let offers = host.sent.filter((row) => row.action === 'offer-saved-calib');
+    expect(offers).toHaveLength(1);
+    expect(offers[0].payload).toEqual({ calibration: cal });
+    // 同一局重复 WAIT_CALIB 快照不重复发
+    host.push({}, {
+      running: true, ended: false, paused: false, phase: 'WAIT_CALIB', posture: 'prone',
+      startedAtMs: 2000, savedCalibAvailable: false, savedCalibAtMs: null,
+    });
+    offers = host.sent.filter((row) => row.action === 'offer-saved-calib');
+    expect(offers).toHaveLength(1);
+    // 核心已确认收到同样的 savedAtMs 时不再 offer
+    host.push({}, {
+      running: true, ended: false, paused: false, phase: 'WAIT_CALIB', posture: 'prone',
+      startedAtMs: 3000, savedCalibAvailable: true, savedCalibAtMs: 1700000000000,
+    });
+    offers = host.sent.filter((row) => row.action === 'offer-saved-calib');
+    expect(offers).toHaveLength(1);
+
+    // 远程端：即使快照带 lastCalibration 也不写 localStorage、不发 offer
+    const remote = mountPage('remote');
+    remote.push({ authorized: true }, {
+      running: true, ended: false, paused: false, phase: 'STOPPED', posture: 'prone',
+      startedAtMs: 1000, lastCalibration: cal,
+    });
+    expect(remote.store.has('rc-car:lastCalibration')).toBe(false);
+    remote.push({ authorized: true }, {
+      running: true, ended: false, paused: false, phase: 'WAIT_CALIB', posture: 'prone',
+      startedAtMs: 2000, savedCalibAvailable: false, savedCalibAtMs: null,
+    });
+    expect(remote.sent.filter((row) => row.action === 'offer-saved-calib')).toEqual([]);
+    expect(remote.store.size).toBe(0);
+  });
+
+  test('localStorage 不可用时退回内存保存，同一会话内仍能 offer 上次校准', () => {
+    const cal = {
+      version: 1, savedAtMs: 1700000000000, quatGravity: [0, 0, 1], gravity: [0, 0, 1],
+      accelStd: 0.01, gyroMean: 0.2,
+    };
+    const host = mountPage('host', { brokenStorage: true });
+    host.push({}, {
+      running: true, ended: false, paused: false, phase: 'STOPPED', posture: 'prone',
+      startedAtMs: 1000, lastCalibration: cal,
+    });
+    host.push({}, {
+      running: true, ended: false, paused: false, phase: 'WAIT_CALIB', posture: 'prone',
+      startedAtMs: 2000, savedCalibAvailable: false, savedCalibAtMs: null,
+    });
+    const offers = host.sent.filter((row) => row.action === 'offer-saved-calib');
+    expect(offers).toHaveLength(1);
+    expect(offers[0].payload).toEqual({ calibration: cal });
+  });
+
+  test('页面认为暂停但核心已恢复：按 E/A 只发 press-ignored，核心不建立指令也不电击', () => {
+    const app = mountPage('remote');
+    app.push({ authorized: true }, {
+      running: true, ended: false, paused: true, phase: 'STOPPED', posture: 'prone', startedAtMs: 500,
+    });
+    app.keyDown('KeyE');
+    app.keyDown('KeyA');
+    const actions = app.sent.slice(-2);
+    expect(actions).toEqual([
+      { action: 'press-ignored', payload: { cmd: 'stand', reason: 'paused' } },
+      { action: 'press-ignored', payload: { cmd: 'left', reason: 'paused' } },
+    ]);
+    expect(app.sent.some((row) => row.action === 'press')).toBe(false);
+
+    // 核心实际已经恢复：回放页面发出的动作不会建立指令、不会电击
+    const core = calibrated();
+    core.pause(3100);
+    core.resume(3150);
+    const runs = [];
+    actions.forEach((row, index) => {
+      const res = core.action(row.action, row.payload, 3200 + index * 50);
+      runs.push({ ts: 3200 + index * 50, result: res });
+    });
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+    const snap = core.snapshot();
+    expect(snap.command).toBeNull();
+    expect(snap.stats.commands).toBe(0);
+    expect(snap.stats.shocks).toBe(0);
+    expect(runs[0].result.logs[0].detail).toMatchObject({ action: 'ignore', cmd: 'stand', reason: 'ui-paused' });
+  });
+
+  test('附加规则开启时浮层次按钮变灰说明且点击无效；主机端不发 offer', () => {
+    const cal = {
+      version: 1, savedAtMs: 1700000000000, quatGravity: [0, 0, 1], gravity: [0, 0, 1],
+      accelStd: 0.01, gyroMean: 0.2,
+    };
+    const app = mountPage('remote');
+    app.push({ authorized: true }, {
+      running: true, ended: false, paused: false, phase: 'WAIT_CALIB', posture: 'prone',
+      startedAtMs: 500, savedCalibAvailable: false, savedCalibAtMs: 1700000000000,
+      savedCalibBlockedReason: 'addon', addon: { mode: 1 },
+    });
+    expect(app.el('#calibSavedWrap').classList.contains('hidden')).toBe(false);
+    const btn = app.el('#calibUseSavedBtn');
+    expect(btn.disabled).toBe(true);
+    expect(btn.classList.contains('is-blocked')).toBe(true);
+    expect(btn.textContent).toBe('附加规则开启时需要重新校准（采压力基线）');
+    expect(app.el('#calibSavedNote').classList.contains('hidden')).toBe(true);
+    btn.click();
+    expect(app.sent.filter((row) => row.action === 'use-saved-calib')).toEqual([]);
+
+    const host = mountPage('host', {
+      storage: { 'rc-car:lastCalibration': JSON.stringify(cal) },
+    });
+    host.push({}, {
+      running: true, ended: false, paused: false, phase: 'WAIT_CALIB', posture: 'prone',
+      startedAtMs: 1000, savedCalibAvailable: false, savedCalibBlockedReason: 'addon', addon: { mode: 1 },
+    });
+    expect(host.sent.filter((row) => row.action === 'offer-saved-calib')).toEqual([]);
+  });
+});
+
+describe('v1.0.13 测试模式与最近判定', () => {
+  test('testMode 违规：照常计违规、标 violating、发 violation prompt，但不出电击、不升档、不加 shocks，日志标 test', () => {
+    const core = calibrated({ testMode: true });
+    expect(core.snapshot().testMode).toBe(true);
+    const pressed = core.action('press', { cmd: 'forward' }, 3500);
+    const runs = stepLoop(core, 3550, 6600, () => still(), { refill: { cmd: 'forward', nextAt: 3900 } });
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+    expect(promptsOf(runs, pressed.snapshot.prompt.seq).map((row) => row.key)).toEqual(['violation']);
+    const snap = core.snapshot();
+    expect(snap.level).toBe(1);
+    expect(snap.stats.violations).toBe(1);
+    expect(snap.stats.violatedCommands).toBe(1);
+    expect(snap.stats.shocks).toBe(0);
+    expect(snap.command).toMatchObject({ cmd: 'forward', status: 'violating' });
+    expect(snap.lastViolation).toMatchObject({
+      reason: 'no-start', cmd: 'forward', level: 1, voltage: 10, durationMs: 1000, test: true,
+    });
+    expect(snap.lastViolation.atMs).toBeGreaterThanOrEqual(6500);
+    expect(snap.lastViolation.label).toBe('未起步');
+    expect(snap.lastViolation.message).toContain('未起步');
+    expect(snap.lastViolation.message).toContain('m/s²');
+    const testLog = runs.flatMap((r) => r.result.logs).find((l) => l.detail && l.detail.event === 'violation');
+    expect(testLog.message).toBe(`测试模式：不服从（${snap.lastViolation.message}），本应电击 10V，未执行`);
+    expect(testLog.detail.test).toBe(true);
+    // 手动电击在测试模式照常可用
+    const manual = core.action('shock', {}, 6700);
+    expect(effectsOf([{ ts: 6700, result: manual }], 'device.shock')).toHaveLength(1);
+    expect(core.snapshot().stats.manualShocks).toBe(1);
+  });
+
+  test('正常模式 lastViolation 字段齐全且有电压，并升档电击', () => {
+    const core = calibrated();
+    core.action('press', { cmd: 'forward' }, 3500);
+    const runs = stepLoop(core, 3550, 6600, () => still(), { refill: { cmd: 'forward', nextAt: 3900 } });
+    expect(effectsOf(runs, 'device.shock')).toHaveLength(1);
+    const snap = core.snapshot();
+    expect(snap.testMode).toBe(false);
+    expect(snap.level).toBe(2);
+    expect(snap.stats.shocks).toBe(1);
+    expect(snap.lastViolation).toEqual({
+      reason: 'no-start',
+      label: '未起步',
+      message: expect.stringContaining('未起步'),
+      atMs: expect.any(Number),
+      cmd: 'forward',
+      level: 1,
+      voltage: 10,
+      durationMs: 1000,
+      test: false,
+    });
+    expect(snap.lastViolation.merged).toBeUndefined();
+  });
+
+  test('recentResults 记录完成与违规（最新在前，上限 8）', () => {
+    const core = calibrated({ deescalateAfter: 50 });
+    core.action('press', { cmd: 'forward' }, 3500);
+    stepLoop(core, 3550, 7000, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
+    core.action('release', { cmd: 'forward' }, 7050);
+    stepLoop(core, 7100, 9300, () => still());
+    let snap = core.snapshot();
+    expect(snap.recentResults).toHaveLength(1);
+    expect(snap.recentResults[0]).toMatchObject({
+      kind: 'complete', cmd: 'forward', label: '完成', message: '前进 完成',
+    });
+    expect(snap.recentResults[0].atMs).toBeGreaterThanOrEqual(8500);
+    let t = 9350;
+    for (let i = 0; i < 5; i += 1) {
+      core.action('press', { cmd: 'right' }, t);
+      core.action('release', { cmd: 'right' }, t + 50);
+      stepLoop(core, t + 100, t + 3100, () => still());
+      t += 3200;
+    }
+    snap = core.snapshot();
+    expect(snap.stats.violations).toBe(5);
+    expect(snap.recentResults).toHaveLength(6);
+    expect(snap.recentResults[0]).toMatchObject({
+      kind: 'violation', cmd: 'right', reason: 'turn-timeout', label: '转向不足', test: false,
+    });
+    expect(snap.recentResults[0].message).toContain('转向不足');
+    expect(snap.recentResults[0].voltage).toBeGreaterThanOrEqual(10);
+    expect(snap.recentResults[5]).toMatchObject({ kind: 'complete', cmd: 'forward' });
+    for (let i = 0; i < 4; i += 1) {
+      core.action('press', { cmd: 'right' }, t);
+      core.action('release', { cmd: 'right' }, t + 50);
+      stepLoop(core, t + 100, t + 3100, () => still());
+      t += 3200;
+    }
+    snap = core.snapshot();
+    expect(snap.recentResults).toHaveLength(8);
+    expect(snap.recentResults.every((row) => row.kind === 'violation')).toBe(true);
+    expect(snap.recentResults[0].atMs).toBeGreaterThan(snap.recentResults[7].atMs);
+    // 重新开局清空
+    core.stop(999999, 'stop');
+    core.start(1000000);
+    expect(core.snapshot().recentResults).toEqual([]);
+    expect(core.snapshot().lastViolation).toBeNull();
+  });
+
+  test('合并违规：lastViolation 更新为最新一条并带 merged:true，电压用本 tick 那次；测试模式同样合并但不电', () => {
+    const build = (testMode) => {
+      const core = calibrated(
+        { addonMode: 1, pelvicDelta: 3, pelvicGraceSec: 0.5, pelvicOnlyMoving: true, reactionSec: 3, testMode },
+        { pressure: 10 },
+      );
+      core.action('press', { cmd: 'forward' }, 3500);
+      stepTilted(core, 3550, 4000, (t) => tiltedSample((t - 3500) * 0.08, 0, { pressure: 8 }));
+      const merged = core.step({
+        nowMs: 4050,
+        events: tiltedEvents(tiltedSample(50, 0, { pressure: 8 })),
+      });
+      return { core, merged };
+    };
+    const normal = build(false);
+    expect(normal.merged.effects.filter((e) => e.type === 'device.shock')).toHaveLength(1);
+    expect(normal.core.snapshot().lastViolation).toMatchObject({
+      reason: 'posture-broken', merged: true, voltage: 10, level: 1, test: false,
+    });
+    expect(normal.core.snapshot().lastViolation.label).toBe('姿态失守');
+    const test = build(true);
+    expect(test.merged.effects.filter((e) => e.type === 'device.shock')).toHaveLength(0);
+    expect(test.core.snapshot().stats.violations).toBe(2);
+    expect(test.core.snapshot().stats.shocks).toBe(0);
+    expect(test.core.snapshot().lastViolation).toMatchObject({
+      reason: 'posture-broken', merged: true, voltage: 10, level: 1, test: true,
+    });
+    expect(test.merged.logs.filter((l) => l.detail && l.detail.event === 'violation')
+      .every((l) => l.message.includes('测试模式：不服从') && l.detail.test === true)).toBe(true);
+  });
+
+  test('judge 快照：未开局/无 IMU 不抛错；校准、待命、前进、转向、起趴、停止各期望与字段齐全', () => {
+    const fresh = new RcCarCore();
+    expect(() => fresh.snapshot()).not.toThrow();
+    let snap = fresh.snapshot();
+    expect(snap.judge).toMatchObject({
+      motion: { moving: false, accelStd: 0, accelLimit: 0.15, gyroMean: 0, gyroLimit: 20 },
+      heading: { tolerance: 35, confidence: 'high' },
+      posture: { posture: 'prone', tiltDeg: 0, standAngleDeg: 55, proneAngleDeg: 25 },
+      imuAgeMs: null,
+      expect: 'idle',
+      expectDeadlineMs: null,
+    });
+    expect(snap.recentResults).toEqual([]);
+    expect(snap.testMode).toBe(false);
+
+    const core = new RcCarCore({ params: { calibCountdownSec: 0 } });
+    core.start(0);
+    snap = core.snapshot();
+    expect(snap.judge.expect).toBe('calibrate');
+    expect(snap.judge.expectDeadlineMs).toBeNull();
+    expect(snap.judge.imuAgeMs).toBeNull();
+    core.action('recalibrate', {}, 0);
+    core.step({ nowMs: 50, events: imuEvents(still()) });
+    expect(core.snapshot().judge.imuAgeMs).toBe(0);
+    stepLoop(core, 100, CALIB_END_MS, () => still());
+    snap = core.snapshot();
+    expect(snap.judge.expect).toBe('stop');
+    expect(snap.judge.expectDeadlineMs).toBe(CALIB_END_MS + 1500);
+    expect(snap.judge.motion.accelLimit).toBeCloseTo(0.15, 1);
+    expect(snap.judge.motion.gyroLimit).toBeGreaterThanOrEqual(20);
+    expect(snap.judge.motion.gyroLimit).toBeLessThan(20.5);
+
+    // 前进：move + 指令 deadline；在动、朝向偏差与容差
+    core.action('press', { cmd: 'forward' }, 3100);
+    const moving = stepLoop(core, 3150, 3500, (t) => crawling(t));
+    snap = moving[moving.length - 1].result.snapshot;
+    expect(snap.judge.expect).toBe('move');
+    expect(snap.judge.expectDeadlineMs).toBe(6100);
+    expect(snap.judge.motion.moving).toBe(true);
+    expect(snap.judge.heading).toMatchObject({ tolerance: 35, confidence: 'high' });
+    expect(typeof snap.judge.heading.delta).toBe('number');
+    core.action('release', { cmd: 'forward' }, 3550);
+    snap = core.snapshot();
+    expect(snap.judge.expect).toBe('stop');
+    expect(snap.judge.expectDeadlineMs).toBe(5050);
+
+    // 转向：turn + deadline
+    core.action('press', { cmd: 'right' }, 5100);
+    snap = core.snapshot();
+    expect(snap.judge.expect).toBe('turn');
+    expect(snap.judge.expectDeadlineMs).toBe(8100);
+    core.action('release', { cmd: 'right' }, 5150);
+    stepLoop(core, 5200, 8100, () => still());
+    // 起趴：stand / prone + deadline
+    core.action('press', { cmd: 'stand' }, 8200);
+    snap = core.snapshot();
+    expect(snap.judge.expect).toBe('stand');
+    expect(snap.judge.expectDeadlineMs).toBe(8200 + 4000);
+    stepTilted(core, 8250, 9500, (t) => tiltedSample(Math.min(70, (t - 8200) * 0.1)));
+    snap = core.snapshot();
+    expect(snap.judge.posture.posture).toBe('standing');
+    expect(snap.judge.posture.tiltDeg).toBeGreaterThanOrEqual(55);
+    expect(snap.judge.expect).toBe('stop');
+    core.action('press', { cmd: 'prone' }, 9600);
+    snap = core.snapshot();
+    expect(snap.judge.expect).toBe('prone');
+    expect(snap.judge.expectDeadlineMs).toBe(9600 + 4000);
+  });
+
+  test('setParams 中途开关 testMode 立即生效：违规先电击、开启后不电击、关闭后恢复电击', () => {
+    const core = calibrated();
+    core.action('press', { cmd: 'right' }, 3500);
+    core.action('release', { cmd: 'right' }, 3600);
+    const first = stepLoop(core, 3650, 6700, () => still());
+    expect(effectsOf(first, 'device.shock')).toHaveLength(1);
+    expect(core.snapshot().testMode).toBe(false);
+    expect(core.snapshot().level).toBe(2);
+
+    expect(core.setParams({ testMode: true }).ok).toBe(true);
+    expect(core.snapshot().testMode).toBe(true);
+    core.action('press', { cmd: 'right' }, 6750);
+    core.action('release', { cmd: 'right' }, 6800);
+    const second = stepLoop(core, 6850, 9900, () => still());
+    expect(effectsOf(second, 'device.shock')).toEqual([]);
+    expect(core.snapshot().stats.violations).toBe(2);
+    expect(core.snapshot().level).toBe(2);
+    expect(core.snapshot().stats.shocks).toBe(1);
+    expect(core.snapshot().lastViolation).toMatchObject({ test: true, voltage: 15, level: 2 });
+
+    expect(core.setParams({ testMode: false }).ok).toBe(true);
+    core.action('press', { cmd: 'right' }, 9950);
+    core.action('release', { cmd: 'right' }, 10000);
+    const third = stepLoop(core, 10050, 13100, () => still());
+    expect(effectsOf(third, 'device.shock')).toHaveLength(1);
+    expect(effectsOf(third, 'device.shock')[0].voltage).toBe(15);
+    expect(core.snapshot().level).toBe(3);
+    expect(core.snapshot().lastViolation).toMatchObject({ test: false, voltage: 15, level: 2 });
+  });
+});
+
+describe('v1.0.13 页面：测试面板与最近判定', () => {
+  const gameJs = fs.readFileSync(path.join(CORE_DIR, 'game.js'), 'utf8');
+  const vm = require('vm');
+
+  function mount() {
+    const elements = new Map();
+    const sent = [];
+    let snapshotCb = null;
+    function makeEl(sel) {
+      if (elements.has(sel)) return elements.get(sel);
+      const classes = new Set();
+      const attrs = {};
+      const listeners = {};
+      const el = {
+        tagName: 'DIV', disabled: false, textContent: '', innerHTML: '', className: '', style: {},
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+        closest: () => ({ setAttribute: () => {} }),
+        appendChild: () => {},
+        classList: {
+          add: (c) => classes.add(c),
+          remove: (c) => classes.delete(c),
+          toggle: (c, on) => {
+            const next = on === undefined ? !classes.has(c) : !!on;
+            if (next) classes.add(c); else classes.delete(c);
+            return next;
+          },
+          contains: (c) => classes.has(c),
+        },
+        addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+        click: () => (listeners.click || []).forEach((fn) => fn({ preventDefault: () => {}, detail: 1 })),
+      };
+      elements.set(sel, el);
+      return el;
+    }
+    const bridge = {
+      mode: 'host',
+      onSnapshot: (cb) => { snapshotCb = cb; },
+      sendAction: (action, payload) => { sent.push({ action, payload }); return Promise.resolve(); },
+      start: () => {},
+    };
+    const t = (zh, vars) => String(zh).replace(/\{(\w+)\}/g, (m, k) => (vars && vars[k] != null ? String(vars[k]) : m));
+    const context = {
+      window: {
+        GameRuntimeBridge: bridge,
+        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        addEventListener: () => {},
+        matchMedia: () => ({ matches: true }),
+      },
+      GameI18n: { t, locale: () => 'zh', apply: () => {} },
+      document: {
+        readyState: 'complete',
+        hidden: false,
+        createElement: () => makeEl('dyn-' + Math.random()),
+        createElementNS: () => makeEl('svg-' + Math.random()),
+        querySelector: (sel) => makeEl(sel),
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      Audio: function Audio() {
+        return { addEventListener: () => {}, removeEventListener: () => {}, play: () => Promise.resolve(), pause: () => {} };
+      },
+      setInterval: () => 1,
+      clearInterval: () => {},
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      Date, Math, Number, String, Object, Array, JSON, console,
+    };
+    context.window.document = context.document;
+    vm.runInNewContext(gameJs, context);
+    return { sent, el: (sel) => makeEl(sel), push: (status, snap) => snapshotCb(status, snap) };
+  }
+
+  const baseSnap = {
+    running: true, ended: false, paused: false, phase: 'STOPPED', posture: 'prone',
+    startedAtMs: 1000, elapsedMs: 4000, voiceEnabled: false, sensorOnline: true,
+    stats: { shocks: 0, violations: 0 }, recentResults: [], lastViolation: null,
+  };
+
+  test('正常模式：隐藏测试面板与 pill；最近判定显示惩罚原因、相对时间与记录列表，新违规弹 toast', () => {
+    const app = mount();
+    app.push({}, baseSnap);
+    expect(app.el('#testPanel').classList.contains('hidden')).toBe(true);
+    expect(app.el('#testModePill').classList.contains('hidden')).toBe(true);
+    expect(app.el('#lastViolationMsg').textContent).toBe('还没有惩罚');
+    expect(app.el('#recentResults').innerHTML).toContain('暂无判定记录');
+
+    const violation = {
+      reason: 'no-start', label: '未起步', message: '未起步：加速度波动 0.02/0.15m/s²，角速度 0.2/20.0°/s',
+      atMs: 2500, cmd: 'forward', level: 1, voltage: 10, durationMs: 1000, test: false,
+    };
+    const snap = {
+      ...baseSnap,
+      lastViolation: violation,
+      recentResults: [
+        { kind: 'violation', atMs: 2500, cmd: 'forward', reason: 'no-start', label: '未起步', message: violation.message, voltage: 10, test: false },
+        { kind: 'complete', atMs: 2000, cmd: 'forward', label: '完成', message: '前进 完成' },
+      ],
+    };
+    app.push({}, snap);
+    expect(app.el('#lastViolationMsg').textContent).toBe(violation.message);
+    expect(app.el('#lastViolationMeta').textContent).toBe('2 秒前 · 前进 · 电击 10V');
+    expect(app.el('#toast').textContent).toBe(violation.message);
+    expect(app.el('#toast').classList.contains('show')).toBe(true);
+    const listHtml = app.el('#recentResults').innerHTML;
+    expect(listHtml).toContain('rr-item violation');
+    expect(listHtml).toContain('rr-item complete');
+    expect(listHtml).toContain('00:01');
+    expect(listHtml).toContain('前进 完成');
+    // 同一 atMs 的后续快照不重复弹 toast
+    app.el('#toast').classList.remove('show');
+    app.push({}, snap);
+    expect(app.el('#toast').classList.contains('show')).toBe(false);
+  });
+
+  test('测试模式：显示 pill 与测试面板、当前判定与剩余秒数、测试违规 banner，重新校准按钮可用', () => {
+    const app = mount();
+    const judge = {
+      motion: { moving: true, accelStd: 1.8, accelLimit: 0.15, gyroMean: 31.8, gyroLimit: 20.2 },
+      heading: { delta: -4.5, tolerance: 35, confidence: 'high', reason: '' },
+      posture: { posture: 'prone', tiltDeg: 2, standAngleDeg: 55, proneAngleDeg: 25 },
+      imuAgeMs: 40,
+      expect: 'move',
+      expectDeadlineMs: 8000,
+    };
+    app.push({}, {
+      ...baseSnap,
+      testMode: true,
+      phase: 'MOVING',
+      magAccuracy: 3,
+      command: { cmd: 'forward', held: true, sinceMs: 3000, deadlineMs: 8000, progressDeg: 0, targetDeg: 0, status: 'pending' },
+      judge,
+    });
+    expect(app.el('#testPanel').classList.contains('hidden')).toBe(false);
+    expect(app.el('#testModePill').classList.contains('hidden')).toBe(false);
+    expect(app.el('#tpSensorVal').textContent).toBe('在线 · 数据间隔 40 ms · 磁精度 3/3');
+    expect(app.el('#tpSensorLight').getAttribute('data-tone')).toBe('ok');
+    expect(app.el('#tpCalibVal').textContent).toBe('已校准');
+    expect(app.el('#tpMotionVal').textContent).toContain('在动');
+    expect(app.el('#tpMotionVal').textContent).toContain('1.80/0.15 m/s²');
+    expect(app.el('#tpAccelBar').classList.contains('over')).toBe(true);
+    expect(app.el('#tpPostureVal').textContent).toContain('趴姿');
+    expect(app.el('#tpPostureVal').textContent).toContain('2.0°');
+    expect(app.el('#tpHeadingVal').textContent).toBe('偏差 -4.5° / 容差 35.0° · 置信度高');
+    expect(app.el('#tpExpectVal').textContent).toBe('前进中：要一直在动，朝向偏差不超过 35° · 剩余 3 秒');
+    expect(app.el('#tpExpectLight').getAttribute('data-tone')).toBe('ok');
+    expect(app.el('#testRecalBtn').disabled).toBe(false);
+    app.el('#testRecalBtn').click();
+    expect(app.sent[app.sent.length - 1]).toEqual({ action: 'recalibrate', payload: {} });
+
+    // 低置信度显示原因；测试模式违规 banner 区分文字；停止期望
+    app.push({}, {
+      ...baseSnap,
+      testMode: true,
+      phase: 'STOPPED',
+      magAccuracy: 1,
+      prompt: { key: 'violation', seq: 3 },
+      lastViolation: {
+        reason: 'not-stopped', label: '未停止', message: '未停止：加速度波动 0.02/0.15m/s²，角速度 0.2/20.0°/s',
+        atMs: 4500, cmd: null, level: 1, voltage: 10, durationMs: 1000, test: true,
+      },
+      judge: {
+        ...judge,
+        heading: { delta: 0, tolerance: 35, confidence: 'low', reason: 'mag' },
+        motion: { moving: false, accelStd: 0.02, accelLimit: 0.15, gyroMean: 0.2, gyroLimit: 20.2 },
+        expect: 'stop',
+        expectDeadlineMs: 5500,
+      },
+    });
+    expect(app.el('#tpSensorLight').getAttribute('data-tone')).toBe('warn');
+    expect(app.el('#tpHeadingLight').getAttribute('data-tone')).toBe('warn');
+    expect(app.el('#tpHeadingSub').textContent).toContain('磁场受干扰或未校准');
+    expect(app.el('#tpHeadingSub').classList.contains('hidden')).toBe(false);
+    expect(app.el('#tpExpectVal').textContent).toContain('已停下：缓冲结束后要保持静止');
+    expect(app.el('#promptText').textContent).toBe('违规（测试，未电击） · 未停止');
+    expect(app.el('#lastViolationMeta').textContent).toBe('0 秒前 · 未停止 · 测试模式 未电击');
   });
 });

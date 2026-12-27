@@ -10,8 +10,8 @@
   "title": "遥控车",
   "description": "A 端发出前进、后退、左右转、立起来、爬下口令，B 端戴 DAN01 照做；不服从时 CUNZHI01 电击，档位逐级加强。",
   "howTo": "1. 映射 DAN01 姿态传感器（必需）\n2. 映射电击设备（必需）\n3. 附加规则开启时再映射提肛压力传感器\n4. 开始后按「开始校准」，倒计时内趴好（手和膝盖着地，DAN01 绑在后腰或背上），校准期间别动；A 端按方向键与起趴键指挥，两端均可随时急停",
-  "version": "1.0.12",
-  "releaseNotes": "配置页参数新增「试一下」：起始电压与最高电压可试放一次电击。",
+  "version": "1.0.13",
+  "releaseNotes": "新增测试模式：实时显示自身状态与判定，违规不电击；页面显示最近惩罚原因。",
   "runtime": "host",
   "core": "game-core.js",
   "events": "v2",
@@ -103,6 +103,15 @@
       "label": "语音播报",
       "description": "执行端是否播放口令语音",
       "group": "core"
+    },
+    {
+      "key": "testMode",
+      "type": "boolean",
+      "default": false,
+      "label": "测试模式",
+      "description": "违规只提示原因、不电击、不升档，用来自测动作和校准",
+      "group": "core",
+      "required": false
     },
     {
       "key": "motionAccelStd",
@@ -374,6 +383,7 @@
         "calibSec": "Calibration time",
         "calibCountdownSec": "Calibration countdown",
         "voiceEnabled": "Voice prompts",
+        "testMode": "Test mode",
         "motionAccelStd": "Motion accel threshold",
         "motionGyroDps": "Motion gyro threshold",
         "headingTolerance": "Heading tolerance",
@@ -409,6 +419,7 @@
         "calibSec": "Stay still this long at start to capture baselines.",
         "calibCountdownSec": "Seconds to wait after tapping Start calibration before capture begins, so you can get in position.",
         "voiceEnabled": "Whether the executor side plays voice prompts.",
+        "testMode": "Violations only show the reason: no shock, no level up. Use it to test motion and calibration.",
         "motionAccelStd": "Accel magnitude std above baseline counts as moving.",
         "motionGyroDps": "Mean gyro above baseline counts as moving.",
         "headingTolerance": "Allowed heading deviation within a short window while moving forward or backward (window = max(reaction time, 2s)).",
@@ -590,8 +601,8 @@ details.dir[open] summary::after{content:"−"}
 .dpad button .lbl{font:9px var(--mono);letter-spacing:.14em;color:var(--dim)}
 .dpad button:active,.dpad button.pressed{background:rgba(45,226,230,.2);border-color:var(--cyan);box-shadow:0 0 18px rgba(45,226,230,.28),inset 0 0 12px rgba(45,226,230,.15)}
 .dpad button:active .lbl,.dpad button.pressed .lbl{color:#eaffff}
-.dpad button:disabled,.posture-pad button:disabled{opacity:.35;cursor:not-allowed;box-shadow:none;background:rgba(45,226,230,.02);border-color:rgba(45,226,230,.12)}
-.dpad button:disabled .glyph,.posture-pad button:disabled .glyph{color:var(--dim)}
+.dpad button:disabled,.dpad button.is-disabled,.posture-pad button:disabled,.posture-pad button.is-disabled{opacity:.35;cursor:not-allowed;box-shadow:none;background:rgba(45,226,230,.02);border-color:rgba(45,226,230,.12)}
+.dpad button:disabled .glyph,.dpad button.is-disabled .glyph,.posture-pad button:disabled .glyph,.posture-pad button.is-disabled .glyph{color:var(--dim)}
 .dpad button[data-cmd="forward"]{grid-area:1/2/2/3}
 .dpad button[data-cmd="left"]{grid-area:2/1/3/2}
 .dpad button[data-cmd="right"]{grid-area:2/3/3/4}
@@ -642,10 +653,88 @@ button:focus-visible,summary:focus-visible{outline:2px solid var(--cyan);outline
 kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25);border-bottom-width:2px;padding:0 3px;border-radius:2px}
 #flash{position:fixed;inset:0;z-index:9;pointer-events:none;opacity:0;box-shadow:inset 0 0 90px 24px rgba(255,59,92,.55);transition:opacity .18s}
 #flash.on{opacity:1}
+#toast{position:fixed;left:50%;bottom:28px;transform:translate(-50%,10px);z-index:8;max-width:calc(100vw - 32px);padding:10px 16px;border:1px solid rgba(255,176,32,.55);border-radius:2px;background:rgba(10,18,30,.96);color:var(--amber);font:13px var(--mono);letter-spacing:.04em;opacity:0;pointer-events:none;transition:opacity .15s,transform .15s}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+.calib-overlay{position:fixed;inset:0;z-index:5;display:flex;padding:16px;background:rgba(7,11,18,.92);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);overflow-y:auto}
+.calib-card{position:relative;width:100%;max-width:520px;margin:auto;padding:46px 20px 20px;background:var(--panel);border:1px solid var(--line-strong);box-shadow:0 0 40px rgba(45,226,230,.12);display:grid;gap:14px}
+.calib-card::before,.calib-card::after{content:"";position:absolute;width:14px;height:14px;border-color:var(--amber);border-style:solid;pointer-events:none}
+.calib-card::before{top:-1px;left:-1px;border-width:1px 0 0 1px}
+.calib-card::after{bottom:-1px;right:-1px;border-width:0 1px 1px 0}
+.calib-view{display:grid;gap:14px}
+.calib-fixed-btn{position:fixed;top:calc(12px + env(safe-area-inset-top));z-index:6;min-width:64px;padding:8px 14px;border-radius:2px;font:700 12px var(--mono);letter-spacing:.08em;cursor:pointer}
+.calib-fixed-btn:disabled{opacity:.4;cursor:not-allowed}
+.calib-estop{right:calc(12px + env(safe-area-inset-right));border:1px solid rgba(255,59,92,.78);background:rgba(255,59,92,.22);color:#ffe9ee}
+.calib-pause-btn{right:calc(84px + env(safe-area-inset-right));border:1px solid var(--line-strong);background:rgba(45,226,230,.10);color:var(--cyan)}
+.calib-warn{padding:8px 12px;border:1px solid rgba(255,59,92,.55);background:rgba(255,59,92,.12);color:var(--danger);font:12px var(--mono);text-align:center}
+.calib-title{margin:0;font:700 28px var(--sans);letter-spacing:.04em;color:var(--amber);text-align:center}
+.calib-figure{display:flex;justify-content:center}
+.calib-figure svg{display:block;width:auto;height:110px}
+.calib-figure .fig-line{fill:none;stroke:var(--cyan);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.calib-figure .fig-far{opacity:.45}
+.calib-figure .fig-ground{fill:none;stroke:rgba(45,226,230,.35);stroke-width:1.2;stroke-dasharray:4 5}
+.calib-figure .fig-device{fill:none;stroke:var(--amber);stroke-width:2.4}
+.calib-steps{margin:0;padding:0;list-style:none;display:grid;gap:8px}
+.calib-steps li{display:flex;gap:10px;align-items:flex-start;font:14px var(--sans);line-height:1.45;color:var(--text)}
+.calib-steps .num{flex:0 0 auto;color:var(--cyan);font:600 14px var(--mono)}
+.calib-primary{width:100%;height:64px;border:0;border-radius:2px;background:var(--amber);color:#1a1205;font:700 22px var(--sans);letter-spacing:.06em;cursor:pointer;animation:calibBreath 2s ease-in-out infinite}
+.calib-primary:active{filter:brightness(1.12)}
+.calib-primary:disabled{opacity:.45;cursor:not-allowed;animation:none}
+@keyframes calibBreath{0%,100%{box-shadow:0 0 0 rgba(255,176,32,.15)}50%{box-shadow:0 0 26px 4px rgba(255,176,32,.55)}}
+.calib-secondary{width:100%;height:52px;border:1px solid var(--cyan);border-radius:2px;background:transparent;color:var(--cyan);font:600 15px var(--mono);letter-spacing:.04em;cursor:pointer}
+.calib-secondary:active{background:rgba(45,226,230,.12)}
+.calib-secondary:disabled{opacity:.4;cursor:not-allowed}
+.calib-secondary.is-blocked{border-color:rgba(45,226,230,.25);color:var(--dim);cursor:not-allowed;opacity:.85}
+.calib-note{margin:8px 0 0;font:11px var(--mono);text-align:center;color:var(--dim)}
+.calib-count{font:700 96px var(--mono);line-height:1;text-align:center;color:var(--amber);text-shadow:0 0 24px rgba(255,176,32,.35)}
+.calib-count.pop{animation:calibPop .4s ease-out}
+@keyframes calibPop{0%{transform:scale(1.18)}100%{transform:scale(1)}}
+.calib-sub{margin:0;font:15px var(--sans);letter-spacing:.04em;text-align:center;color:var(--text)}
+.calib-progress{height:12px;border:1px solid var(--line-strong);background:rgba(45,226,230,.06);overflow:hidden}
+.calib-progress i{display:block;height:100%;width:0;background:var(--amber);box-shadow:0 0 12px rgba(255,176,32,.45);transition:width .1s linear}
+.calib-retry{margin:0;font:12px var(--mono);text-align:center;color:var(--danger)}
+.calib-paused{display:flex;align-items:center;justify-content:center;gap:12px;padding:8px 12px;border:1px solid var(--line-strong);background:rgba(45,226,230,.06);font:13px var(--mono);color:var(--amber)}
+.calib-paused button{padding:6px 16px;border:1px solid var(--cyan);border-radius:2px;background:rgba(45,226,230,.12);color:var(--cyan);font:600 12px var(--mono);cursor:pointer}
+.calib-paused button:disabled{opacity:.4;cursor:not-allowed}
+.pill.pill-test{border-color:rgba(255,176,32,.55);background:rgba(255,176,32,.10)}
+.pill.pill-test strong{color:var(--amber)}
+.test-panel{display:grid;gap:8px}
+.tp-rows{display:grid}
+.tp-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0;padding:7px 0;border-top:1px solid rgba(45,226,230,.10);font:11px var(--mono);color:var(--dim)}
+.tp-row:first-child{border-top:0}
+.tp-light{flex:0 0 auto;width:8px;height:8px;border-radius:50%;background:var(--dim);box-shadow:0 0 6px currentColor;color:var(--dim)}
+.tp-light[data-tone="ok"]{background:var(--ok);color:var(--ok)}
+.tp-light[data-tone="warn"]{background:var(--amber);color:var(--amber)}
+.tp-light[data-tone="bad"]{background:var(--danger);color:var(--danger)}
+.tp-name{flex:0 0 auto;min-width:44px;letter-spacing:.08em;color:var(--dim)}
+.tp-val{flex:1 1 120px;min-width:0;color:var(--text);word-break:break-word}
+.tp-sub{flex:1 0 100%;padding-left:16px;color:var(--amber);word-break:break-word}
+.tp-bars{flex:1 0 100%;display:grid;gap:4px;padding-left:16px}
+.tp-bar{position:relative;height:8px;border:1px solid rgba(45,226,230,.16);background:rgba(45,226,230,.05)}
+.tp-bar i{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--ok)}
+.tp-bar i.over{background:var(--danger)}
+.tp-bar .tp-mark{position:absolute;top:-2px;bottom:-2px;left:50%;width:1px;background:var(--amber)}
+.tp-btn{flex:0 0 auto;padding:4px 10px;border:1px solid var(--line-strong);border-radius:2px;background:rgba(45,226,230,.05);color:var(--text);font:10px var(--mono);letter-spacing:.06em;cursor:pointer}
+.tp-btn:disabled{opacity:.4;cursor:not-allowed}
+.tp-note{margin:0;font:10px var(--mono);line-height:1.6;color:var(--dim)}
+.recent{display:grid;gap:6px}
+.lv-main{font:600 14px var(--sans);color:#ffd5dc;word-break:break-word}
+.lv-main.none{color:var(--dim);font-weight:400}
+.lv-main.test{color:var(--amber)}
+.lv-sub{min-height:14px;font:10px var(--mono);color:var(--dim);letter-spacing:.04em;word-break:break-word}
+.rr-list{list-style:none;margin:2px 0 0;padding:0;display:grid;gap:4px;max-height:170px;overflow-y:auto}
+.rr-item{display:grid;grid-template-columns:40px 32px minmax(0,1fr);gap:6px;align-items:baseline;padding:3px 6px;border-left:2px solid var(--dim);background:rgba(45,226,230,.03);font:10px var(--mono)}
+.rr-item.violation{border-left-color:var(--danger)}
+.rr-item.violation .rr-text{color:#ffd5dc}
+.rr-item.complete{border-left-color:var(--ok)}
+.rr-item.complete .rr-text{color:var(--ok)}
+.rr-time,.rr-kind{color:var(--dim)}
+.rr-text{min-width:0;color:var(--text);word-break:break-word}
+.rr-empty{font:10px var(--mono);color:var(--dim)}
 .hidden{display:none!important}
 @media(prefers-reduced-motion:reduce){
   body::after{display:none}
   #flash{display:none}
+  .calib-primary{animation:none}
   *{transition:none!important;animation:none!important}
 }
 @media(max-width:900px){
@@ -653,13 +742,15 @@ kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25
   .layout{display:contents}
   .stack{display:contents}
   .shell{gap:10px;padding-top:max(10px,env(safe-area-inset-top));padding-bottom:max(18px,env(safe-area-inset-bottom))}
+  .test-panel{order:0}
   .stage{order:1}
   .prompt{order:2}
   .controls{order:3;position:static;grid-template-columns:minmax(0,1fr) 104px;grid-template-areas:"pad shock" "pad utils";gap:8px;align-content:start;align-items:start}
   .level{order:4}
-  .telemetry{order:5}
-  .addon{order:6}
-  .dir{order:7}
+  .recent{order:5}
+  .telemetry{order:6}
+  .addon{order:7}
+  .dir{order:8}
   .controls > section:nth-child(1){grid-area:pad}
   .controls > section:nth-child(2){grid-area:shock}
   .controls > section:nth-child(3){grid-area:utils}
@@ -697,11 +788,54 @@ kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25
       <span class="pill" data-tone="cyan"><i class="dot"></i><span data-en="ROLE">角色</span> <strong id="modeText">-</strong></span>
       <span class="pill" data-tone="ok"><i class="dot"></i><span data-en="PHASE">阶段</span> <strong id="phaseText">-</strong></span>
       <span class="pill"><span data-en="MISSION">任务</span> <strong id="missionTime">00:00</strong></span>
+      <span class="pill pill-test hidden" id="testModePill" data-tone="warn"><i class="dot"></i><strong id="testModeText" data-en="TEST MODE">测试模式 / TEST MODE</strong></span>
     </div>
   </header>
 
   <div class="layout">
     <div class="stack">
+      <section class="panel test-panel hidden" id="testPanel" aria-label="测试面板">
+        <h3 data-en="TEST PANEL">测试面板</h3>
+        <div class="tp-rows">
+          <div class="tp-row">
+            <i class="tp-light" id="tpSensorLight" data-tone="warn"></i>
+            <span class="tp-name" data-en="Sensor">传感器</span>
+            <span class="tp-val" id="tpSensorVal">--</span>
+          </div>
+          <div class="tp-row">
+            <i class="tp-light" id="tpCalibLight" data-tone="warn"></i>
+            <span class="tp-name" data-en="Calibration">校准</span>
+            <span class="tp-val" id="tpCalibVal">--</span>
+            <button type="button" id="testRecalBtn" class="tp-btn" disabled data-en="Recalibrate">重新校准</button>
+          </div>
+          <div class="tp-row">
+            <i class="tp-light" id="tpMotionLight" data-tone="warn"></i>
+            <span class="tp-name" data-en="Motion">动作</span>
+            <span class="tp-val" id="tpMotionVal">--</span>
+            <div class="tp-bars">
+              <div class="tp-bar" title="Accel"><i id="tpAccelBar"></i><b class="tp-mark"></b></div>
+              <div class="tp-bar" title="Gyro"><i id="tpGyroBar"></i><b class="tp-mark"></b></div>
+            </div>
+          </div>
+          <div class="tp-row">
+            <i class="tp-light" id="tpPostureLight" data-tone="warn"></i>
+            <span class="tp-name" data-en="Posture">姿态</span>
+            <span class="tp-val" id="tpPostureVal">--</span>
+          </div>
+          <div class="tp-row">
+            <i class="tp-light" id="tpHeadingLight" data-tone="warn"></i>
+            <span class="tp-name" data-en="Heading">航向</span>
+            <span class="tp-val" id="tpHeadingVal">--</span>
+            <span class="tp-sub hidden" id="tpHeadingSub"></span>
+          </div>
+          <div class="tp-row">
+            <i class="tp-light" id="tpExpectLight" data-tone="ok"></i>
+            <span class="tp-name" data-en="Now">当前判定</span>
+            <span class="tp-val" id="tpExpectVal">--</span>
+          </div>
+        </div>
+        <p class="tp-note" data-en="Test mode never shocks automatically; the manual shock button still works.">测试模式不会自动电击，手动电击按钮仍可用来试电击。</p>
+      </section>
       <div class="stage">
         <section class="panel compass-panel" aria-label="航向罗盘">
           <svg id="compass" viewBox="0 0 320 320" role="img" aria-label="Heading compass">
@@ -751,6 +885,13 @@ kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25
           <span><span data-en="STREAK">连续完成</span> <b id="streakText">0</b></span>
         </div>
         <div class="segs" id="levelSegs"></div>
+      </section>
+
+      <section class="panel recent" id="recentPanel" aria-label="最近判定">
+        <h3 data-en="RECENT">最近判定</h3>
+        <div class="lv-main none" id="lastViolationMsg" data-en="No punishment yet">还没有惩罚</div>
+        <div class="lv-sub" id="lastViolationMeta"></div>
+        <ul class="rr-list" id="recentResults"></ul>
       </section>
 
       <div class="telemetry">
@@ -834,6 +975,53 @@ kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25
     </aside>
   </div>
 </div>
+<div id="calibOverlay" class="calib-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="calibWaitTitle">
+  <button type="button" id="calibPauseBtn" class="calib-fixed-btn calib-pause-btn" aria-label="暂停 Pause">暂停</button>
+  <button type="button" id="calibStopBtn" class="calib-fixed-btn calib-estop" aria-label="急停 E-Stop" data-en="E-Stop">急停</button>
+  <div class="calib-card">
+    <div id="calibPausedRow" class="calib-paused hidden">
+      <span data-en="Paused">已暂停</span>
+    </div>
+    <div id="calibWaitView" class="calib-view">
+      <div id="calibTiltWarn" class="calib-warn hidden" role="alert"></div>
+      <div id="calibRejectWarn" class="calib-warn hidden" role="alert" data-en="Current posture does not match the last calibration. Please recalibrate.">当前姿态和上次校准不一致，请重新校准</div>
+      <h2 id="calibWaitTitle" class="calib-title" data-en="Calibrate posture first">先校准姿态</h2>
+      <div class="calib-figure" aria-hidden="true">
+        <svg viewBox="0 0 260 110" xmlns="http://www.w3.org/2000/svg">
+          <path class="fig-ground" d="M 22 102 L 238 102"></path>
+          <path class="fig-line" d="M 90 48 L 172 48"></path>
+          <path class="fig-line" d="M 172 48 L 188 50"></path>
+          <circle class="fig-line" cx="202" cy="50" r="14"></circle>
+          <path class="fig-line" d="M 166 48 L 168 72 L 170 98"></path>
+          <path class="fig-line fig-far" d="M 152 48 L 154 72 L 156 98"></path>
+          <path class="fig-line" d="M 96 48 L 98 92 L 56 98"></path>
+          <path class="fig-line fig-far" d="M 108 48 L 110 88 L 72 94"></path>
+          <rect class="fig-device" x="112" y="30" width="24" height="18" rx="2"></rect>
+        </svg>
+      </div>
+      <ol class="calib-steps">
+        <li><span class="num">①</span><span data-en="Get on hands and knees">手和膝盖着地趴好</span></li>
+        <li><span class="num">②</span><span data-en="Strap the DAN01 tightly to your lower back or back">DAN01 绑紧在后腰或背上</span></li>
+        <li><span class="num">③</span><span data-en="Tap the button below when ready and hold the position during the countdown.">准备好后点下方按钮，倒计时内保持趴姿。</span></li>
+      </ol>
+      <button type="button" id="calibStartBtn" class="calib-primary" data-en="Start calibration">开始校准</button>
+      <div id="calibSavedWrap" class="hidden">
+        <button type="button" id="calibUseSavedBtn" class="calib-secondary" data-bind="1">使用上次校准</button>
+        <p id="calibSavedNote" class="calib-note" data-en="Wear the strap in the same position and the same way as last time.">腕带位置和戴法要和上次一样</p>
+      </div>
+    </div>
+    <div id="calibCountdownView" class="calib-view hidden">
+      <div id="calibCountdownNum" class="calib-count">5</div>
+      <p class="calib-sub" data-en="Hold the position. Calibration starts soon.">保持趴姿，马上开始校准</p>
+    </div>
+    <div id="calibCalibratingView" class="calib-view hidden">
+      <h2 class="calib-title" data-en="Calibrating, hold still">校准中，别动</h2>
+      <div class="calib-progress"><i id="calibProgressBar"></i></div>
+      <p id="calibRetryText" class="calib-retry hidden" data-en="Movement detected, restarting timer">检测到移动，重新计时</p>
+    </div>
+  </div>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
 <div id="flash"></div>
 <script src="i18n.js"></script>
 <script src="game.js"></script>
