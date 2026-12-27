@@ -631,3 +631,27 @@ test('游戏内电击设置只在本机覆盖，宿主值变了以宿主为准',
   assert.strictEqual(noOverride.voltage, 15)
   assert.strictEqual(noOverride.duration, 2)
 })
+
+console.log('\n[连对奖励]')
+
+test('连对奖励：未到门槛不震，到门槛起始值，之后强度和时长逐级递增并封顶', () => {
+  const params = { vibeStreak: 3, vibeStrength: 80, vibeStrengthStep: 20, vibeMaxStrength: 150, vibeDuration: 5, vibeDurationStep: 2, vibeMaxDuration: 10 }
+  assert.strictEqual(core.streakReward(params, 0), null)
+  assert.strictEqual(core.streakReward(params, 2), null)
+  assert.deepStrictEqual(core.streakReward(params, 3), { streak: 3, level: 1, strength: 80, seconds: 5 })
+  assert.deepStrictEqual(core.streakReward(params, 4), { streak: 4, level: 2, strength: 100, seconds: 7 })
+  assert.deepStrictEqual(core.streakReward(params, 6), { streak: 6, level: 4, strength: 140, seconds: 10 })
+  assert.deepStrictEqual(core.streakReward(params, 20), { streak: 20, level: 18, strength: 150, seconds: 10 })
+})
+
+test('连对奖励参数缺省或越界时用默认值并钳到范围内', () => {
+  assert.deepStrictEqual(core.normalizeStreakVibe(null), core.STREAK_VIBE_DEFAULTS)
+  const cfg = core.normalizeStreakVibe({ vibeStreak: 0, vibeStrength: 999, vibeDuration: 'x', vibeMaxDuration: 500 })
+  assert.strictEqual(cfg.vibeStreak, 1)
+  assert.strictEqual(cfg.vibeStrength, 255)
+  assert.strictEqual(cfg.vibeDuration, 5)
+  assert.strictEqual(cfg.vibeMaxDuration, 120)
+  // 上限低于起始值时以上限为准
+  assert.strictEqual(core.streakReward({ vibeStrength: 200, vibeMaxStrength: 100, vibeDuration: 30, vibeMaxDuration: 10 }, 3).strength, 100)
+  assert.strictEqual(core.streakReward({ vibeStrength: 200, vibeMaxStrength: 100, vibeDuration: 30, vibeMaxDuration: 10 }, 3).seconds, 10)
+})

@@ -418,3 +418,100 @@ test('日语原生朗读失败时提示检查系统日文语音', async () => {
 })
 
 
+
+function playStreakGame(params) {
+  const ctx = makeGameWithDevices()
+  const { game } = ctx
+  game.updateParameters(Object.assign({ vibeStreak: 3, vibeStrength: 80, vibeStrengthStep: 20, vibeMaxStrength: 255, vibeDuration: 5, vibeDurationStep: 1, vibeMaxDuration: 20 }, params || {}))
+  game.plan = { bank: 'cet4', ids: ['apple'], done: [], extra: 0, newIds: ['apple'], u: 1 }
+  game._markDirtyAnswered = () => {}
+  game._renderAnswer = () => {}
+  game.doShock = jest.fn()
+  game._afterCorrect = () => {}
+  const ask = () => {
+    game.state.view = 'playing'
+    game.state.answered = false
+    game.state.questionSeq += 1
+    game.state.correctIndex = 1
+    game.state.question = { id: 'apple', word: 'apple', choices: [{ id: 'apple', text: 'n. 苹果', correct: true }, { id: 'pear', text: 'n. 梨', correct: false }] }
+  }
+  const vibes = () => ctx.calls.filter(c => c.id === 'vibrator').map(c => c.params.value)
+  return Object.assign(ctx, { ask, vibes })
+}
+
+test('连对 3 个开始震，之后每多一个强度和时长都加一档，到时自动停', () => {
+  jest.useFakeTimers()
+  const { game, ask, vibes } = playStreakGame()
+  try {
+    for (let i = 0; i < 2; i++) { ask(); game.answer(1) }
+    assert.deepStrictEqual(vibes(), [])
+    ask(); game.answer(1)
+    assert.deepStrictEqual(vibes(), [80])
+    jest.advanceTimersByTime(4900)
+    ask(); game.answer(1)
+    assert.deepStrictEqual(vibes(), [80, 100])
+    // 第 4 个的时长是 6 秒，重新计时：5.9 秒时还在震，6 秒停
+    jest.advanceTimersByTime(5900)
+    assert.deepStrictEqual(vibes(), [80, 100])
+    jest.advanceTimersByTime(100)
+    assert.deepStrictEqual(vibes(), [80, 100, 0])
+    assert.strictEqual(game.streak, 4)
+  } finally {
+    game.stopVibe()
+    jest.useRealTimers()
+  }
+})
+
+test('答错、超时或不认识清零连对并立即停震，照常电击', () => {
+  jest.useFakeTimers()
+  const { game, ask, vibes } = playStreakGame({ vibeStreak: 1 })
+  try {
+    ask(); game.answer(1)
+    assert.deepStrictEqual(vibes(), [80])
+    ask(); game.answer(2)
+    assert.strictEqual(game.streak, 0)
+    assert.deepStrictEqual(vibes(), [80, 0])
+    assert.strictEqual(game.doShock.mock.calls.length, 1)
+    ask(); game.answer(1)
+    assert.deepStrictEqual(vibes().at(-1), 80)
+    ask(); game.markUnknown()
+    assert.strictEqual(game.streak, 0)
+    assert.strictEqual(vibes().at(-1), 0)
+    // 停之后旧定时器不会再动作
+    const count = vibes().length
+    jest.advanceTimersByTime(60000)
+    assert.strictEqual(vibes().length, count)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test('暂停、结束和页面隐藏都会停跳蛋', () => {
+  jest.useFakeTimers()
+  const { game, ask, vibes } = playStreakGame({ vibeStreak: 1 })
+  try {
+    ask(); game.answer(1)
+    game.pause()
+    assert.strictEqual(vibes().at(-1), 0)
+    game.state.paused = false
+    ask(); game.answer(1)
+    assert.strictEqual(vibes().at(-1), 100)
+    game._onPageHide()
+    assert.strictEqual(vibes().at(-1), 0)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test('没接跳蛋时连对照常计数，不发任何跳蛋指令', () => {
+  jest.useFakeTimers()
+  const { game, ask, calls } = playStreakGame({ vibeStreak: 1 })
+  const orig = game.deviceApi.device
+  game.deviceApi.device = id => id === 'vibrator' ? { isMapped: () => false, invoke: jest.fn() } : orig(id)
+  ask(); game.answer(1)
+  ask(); game.answer(1)
+  assert.strictEqual(game.streak, 2)
+  assert.strictEqual(calls.filter(c => c.id === 'vibrator').length, 0)
+  jest.clearAllTimers()
+  jest.useRealTimers()
+})
