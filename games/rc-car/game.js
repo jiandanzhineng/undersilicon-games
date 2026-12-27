@@ -31,6 +31,22 @@
     function p2(v) { return String(v).padStart(2, '0'); }
     return p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes());
   }
+  function escapeHtml(text) {
+    return String(text == null ? '' : text).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+  }
+  // 快照时刻的核心时间（与 startedAtMs / lastViolation.atMs 同一时基），extraMs 为收到快照后的流逝
+  function coreNow(s, extraMs) {
+    return (Number(s && s.startedAtMs) || 0) + (Number(s && s.elapsedMs) || 0) + (extraMs || 0);
+  }
+  function fmtAgo(ms) {
+    var sec = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+    if (sec < 60) return t('{n} 秒前', { n: sec });
+    var min = Math.floor(sec / 60);
+    if (min < 60) return t('{n} 分钟前', { n: min });
+    return t('{n} 小时前', { n: Math.floor(min / 60) });
+  }
 
   var CMD_LABEL = { forward: '前进', backward: '后退', left: '左转', right: '右转', stand: '立起来', prone: '爬下' };
   var CMD_GLYPH = { forward: '▲', backward: '▼', left: '◀', right: '▶', stand: '⤒', prone: '⤓' };
@@ -234,6 +250,8 @@
   var lastPromptSeq = 0;
   var lastShocks = 0;
   var lastViolationAt = 0;
+  var lastToastViolationAt = 0;
+  var toastBaseline = false;
   var shockBaseline = false;
   var voiceEnabled = true;
   var flashTimer = null;
@@ -346,6 +364,21 @@
     if (shocks > lastShocks || violationAt !== lastViolationAt) flashHud();
     lastShocks = shocks;
     lastViolationAt = violationAt;
+  }
+
+  // 新的惩罚（atMs 变化）弹 3 秒 toast；开局首帧只记基线
+  function handleViolationToast(snapshot) {
+    var lv = snapshot && snapshot.lastViolation;
+    var at = lv ? Number(lv.atMs) : NaN;
+    if (!toastBaseline) {
+      toastBaseline = true;
+      lastToastViolationAt = Number.isFinite(at) ? at : -1;
+      return;
+    }
+    if (!lv || !Number.isFinite(at)) return;
+    if (at === lastToastViolationAt) return;
+    lastToastViolationAt = at;
+    showToast(lv.message || lv.label || '', 3000);
   }
   // ---- 罗盘 ----
   var COUNTDOWN_C = 2 * Math.PI * 42;
@@ -624,22 +657,31 @@
     }
     else if (s.phase === 'COUNTDOWN') msg = countdownText(s, 0);
     else if (s.phase === 'CALIBRATING') msg = t(s.calibRetries > 0 ? '检测到移动，重新校准' : '校准中');
-    else if (s.prompt && PROMPT_TEXT[s.prompt.key]) msg = t(PROMPT_TEXT[s.prompt.key]);
+    else if (s.prompt && PROMPT_TEXT[s.prompt.key]) {
+      var testViolation = s.testMode && (s.prompt.key === 'violation' || s.prompt.key === 'edging_peak');
+      if (testViolation) {
+        var lv = s.lastViolation;
+        msg = t('违规（测试，未电击）') + (lv && lv.test && lv.label ? ' · ' + t(lv.label) : '');
+      } else {
+        msg = t(PROMPT_TEXT[s.prompt.key]);
+      }
+    }
     else msg = t('等待指令');
     if (text) text.textContent = msg;
     if (banner) banner.classList.toggle('violating', !!(s && s.command && s.command.status === 'violating'));
   }
 
-  function showToast(msg) {
+  function showToast(msg, durationMs) {
     var el = $('#toast');
     if (!el || !msg) return;
     el.textContent = msg;
     el.classList.add('show');
     if (toastTimer) clearTimeout(toastTimer);
+    var ms = Number(durationMs) > 0 ? Number(durationMs) : 1500;
     toastTimer = setTimeout(function () {
       el.classList.remove('show');
       toastTimer = null;
-    }, 1500);
+    }, ms);
   }
 
   // 按键无效原因提示（与 isCmdAllowed 的判断顺序对应）
@@ -806,6 +848,230 @@
     warn.classList.toggle('show', !!text);
   }
 
+  // ---- 最近判定（两种模式都显示） ----
+  function lastViolationMetaText(s, extraMs) {
+    var lv = s && s.lastViolation;
+    if (!lv) return '';
+    var parts = [];
+    var at = Number(lv.atMs);
+    if (Number.isFinite(at)) parts.push(fmtAgo(coreNow(s, extraMs) - at));
+    if (lv.cmd) parts.push(t(CMD_LABEL[lv.cmd] || lv.cmd));
+    else if (lv.label) parts.push(t(lv.label));
+    if (lv.test) parts.push(t('测试模式 未电击'));
+    else if (lv.voltage != null) parts.push(t('电击 {v}V', { v: Number(lv.voltage) }));
+    return parts.join(' · ');
+  }
+
+  function resultText(row) {
+    if (!row) return '';
+    if (row.kind === 'complete') {
+      var cmd = row.cmd ? t(CMD_LABEL[row.cmd] || row.cmd) : '';
+      return cmd ? cmd + ' ' + t('完成') : t(row.message || '完成');
+    }
+    return t(row.message || row.label || '');
+  }
+
+  function renderRecent(s, extraMs) {
+    var lv = s && s.lastViolation;
+    var msgEl = $('#lastViolationMsg');
+    if (msgEl) {
+      msgEl.textContent = lv ? (lv.message || lv.label || '') : t('还没有惩罚');
+      msgEl.className = 'lv-main' + (lv ? (lv.test ? ' test' : '') : ' none');
+    }
+    var metaEl = $('#lastViolationMeta');
+    if (metaEl) metaEl.textContent = lv ? lastViolationMetaText(s, extraMs || 0) : '';
+    var list = $('#recentResults');
+    if (!list) return;
+    var rows = Array.isArray(s && s.recentResults) ? s.recentResults : [];
+    if (!rows.length) {
+      list.innerHTML = '<li class="rr-empty">' + escapeHtml(t('暂无判定记录')) + '</li>';
+      return;
+    }
+    var start = Number(s.startedAtMs) || 0;
+    list.innerHTML = rows.map(function (row) {
+      var kind = row.kind === 'complete' ? 'complete' : 'violation';
+      var kindText = t(kind === 'complete' ? '完成' : '违规');
+      var time = fmtDuration(Math.max(0, (Number(row.atMs) || 0) - start));
+      var text = resultText(row);
+      if (kind === 'violation' && row.test) text += ' · ' + t('未电击');
+      return '<li class="rr-item ' + kind + '">'
+        + '<span class="rr-time">' + escapeHtml(time) + '</span>'
+        + '<span class="rr-kind">' + escapeHtml(kindText) + '</span>'
+        + '<span class="rr-text">' + escapeHtml(text) + '</span>'
+        + '</li>';
+    }).join('');
+  }
+
+  function updateRecentAge(s, extraMs) {
+    if (!s || !s.lastViolation) return;
+    var metaEl = $('#lastViolationMeta');
+    if (metaEl) metaEl.textContent = lastViolationMetaText(s, extraMs || 0);
+  }
+
+  // ---- 测试面板（仅测试模式显示） ----
+  function headingReasonText(reason) {
+    if (reason === 'mag') return t('磁场受干扰或未校准，方向偏离判定已暂停');
+    if (reason === 'jump' || reason === 'gap') return t('姿态信号波动，正在等待航向稳定');
+    if (reason === 'posture') return t('起趴姿态中，方向偏离判定已暂停');
+    if (reason === 'tilt-jump') return t('姿态突变，方向判定暂停');
+    return '';
+  }
+  function setTone(id, tone) {
+    var el = $('#' + id);
+    if (el) el.setAttribute('data-tone', tone);
+  }
+  function setVal(id, text) {
+    var el = $('#' + id);
+    if (el) el.textContent = text;
+  }
+  function testExpectText(s, j, remainSec) {
+    var expect = j.expect || 'idle';
+    var cmd = s.command || {};
+    var heading = j.heading || {};
+    var remain = remainSec == null ? '' : ' · ' + t('剩余 {n} 秒', { n: remainSec });
+    if (expect === 'calibrate') return t('先完成校准') + remain;
+    if (expect === 'idle') return t('待命：保持静止，按方向键或起趴键试动作');
+    if (expect === 'move') {
+      var tol = fmtNum(Number(heading.tolerance) || 0, 0);
+      var key = cmd.cmd === 'backward' ? '后退中：要一直在动，朝向偏差不超过 {tol}°' : '前进中：要一直在动，朝向偏差不超过 {tol}°';
+      return t(key, { tol: tol }) + remain;
+    }
+    if (expect === 'turn') {
+      var turnKey = cmd.cmd === 'right' ? '右转：已转 {progress}°/{target}°' : '左转：已转 {progress}°/{target}°';
+      return t(turnKey, { progress: fmtNum(cmd.progressDeg, 0), target: fmtNum(cmd.targetDeg, 0) }) + remain;
+    }
+    if (expect === 'stop') return t('已停下：缓冲结束后要保持静止') + remain;
+    if (expect === 'stand') return t('要在 {n} 秒内站直', { n: remainSec == null ? '--' : remainSec });
+    if (expect === 'prone') return t('要在 {n} 秒内趴好', { n: remainSec == null ? '--' : remainSec });
+    return t('待命');
+  }
+
+  function testExpectTone(s, j) {
+    var expect = j.expect || 'idle';
+    var motion = j.motion || {};
+    var heading = j.heading || {};
+    var posture = j.posture || {};
+    var cmd = s.command || {};
+    if (expect === 'calibrate') return 'warn';
+    if (expect === 'move') {
+      if (!motion.moving) return 'bad';
+      if (heading.confidence !== 'low' && Math.abs(Number(heading.delta) || 0) > (Number(heading.tolerance) || 0)) return 'bad';
+      return 'ok';
+    }
+    if (expect === 'turn') return (Number(cmd.progressDeg) || 0) >= (Number(cmd.targetDeg) || 0) ? 'ok' : 'warn';
+    if (expect === 'stop') return motion.moving ? 'bad' : 'ok';
+    if (expect === 'stand') return (Number(posture.tiltDeg) || 0) >= (Number(posture.standAngleDeg) || 0) ? 'ok' : 'warn';
+    if (expect === 'prone') return (Number(posture.tiltDeg) || 0) <= (Number(posture.proneAngleDeg) || 0) ? 'ok' : 'warn';
+    return 'ok';
+  }
+
+  function renderTestPanel(s, extraMs) {
+    var test = !!(s && s.testMode);
+    var panel = $('#testPanel');
+    if (panel) panel.classList.toggle('hidden', !test);
+    var pill = $('#testModePill');
+    if (pill) pill.classList.toggle('hidden', !test);
+    if (!test) return;
+    var j = s.judge || {};
+    var deadline = j.expectDeadlineMs == null ? null : Number(j.expectDeadlineMs);
+    var remainSec = deadline != null && Number.isFinite(deadline)
+      ? Math.ceil(Math.max(0, deadline - coreNow(s, extraMs || 0)) / 1000)
+      : null;
+    renderTestSensor(s);
+    renderTestMotion(s, j);
+    renderTestPosture(s, j);
+    renderTestHeading(s, j);
+    renderTestExpect(s, j, remainSec);
+  }
+
+  function renderTestSensor(s) {
+    var j = s.judge || {};
+    var online = !!s.sensorOnline;
+    var age = j.imuAgeMs;
+    var hasAge = age != null && Number.isFinite(Number(age));
+    var mag = s.magAccuracy;
+    var magOk = mag == null ? true : Number(mag) >= 2;
+    setTone('tpSensorLight', !online ? 'bad' : ((hasAge && Number(age) > 500) || !magOk ? 'warn' : 'ok'));
+    setVal('tpSensorVal', t(online ? '在线' : '离线')
+      + ' · ' + t('数据间隔') + ' ' + (hasAge ? Math.round(Number(age)) + ' ms' : '--')
+      + ' · ' + t('磁精度') + ' ' + (mag == null ? '--' : String(mag)) + '/3');
+    var inCalib = s.phase === 'WAIT_CALIB' || s.phase === 'COUNTDOWN' || s.phase === 'CALIBRATING';
+    var calibrated = !!s.running && !s.ended && !inCalib;
+    var cal = s.lastCalibration;
+    var calTime = cal ? fmtSavedAt(cal.savedAtMs) : '';
+    setTone('tpCalibLight', calibrated ? 'ok' : 'warn');
+    setVal('tpCalibVal', calibrated ? t('已校准') + (calTime ? ' · ' + calTime : '') : t('未校准'));
+  }
+
+  function renderTestMotion(s, j) {
+    var m = j.motion || {};
+    var expect = j.expect || 'idle';
+    var moving = !!m.moving;
+    var accelStd = Number(m.accelStd) || 0;
+    var accelLimit = Number(m.accelLimit) || 0;
+    var gyroMean = Number(m.gyroMean) || 0;
+    var gyroLimit = Number(m.gyroLimit) || 0;
+    var tone = 'ok';
+    if (expect === 'move' && !moving) tone = 'bad';
+    else if (expect === 'stop' && moving) tone = 'bad';
+    else if (!moving) tone = 'warn';
+    setTone('tpMotionLight', tone);
+    setVal('tpMotionVal', t(moving ? '在动' : '静止')
+      + ' · ' + t('加速度波动') + ' ' + fmtNum(accelStd, 2) + '/' + fmtNum(accelLimit, 2) + ' m/s²'
+      + ' · ' + t('角速度') + ' ' + fmtNum(gyroMean, 1) + '/' + fmtNum(gyroLimit, 1) + ' °/s');
+    var aBar = $('#tpAccelBar');
+    if (aBar) {
+      aBar.style.width = (accelLimit > 0 ? clamp(accelStd / (accelLimit * 2), 0, 1) * 100 : 0).toFixed(1) + '%';
+      aBar.classList.toggle('over', accelStd > accelLimit);
+    }
+    var gBar = $('#tpGyroBar');
+    if (gBar) {
+      gBar.style.width = (gyroLimit > 0 ? clamp(gyroMean / (gyroLimit * 2), 0, 1) * 100 : 0).toFixed(1) + '%';
+      gBar.classList.toggle('over', gyroMean > gyroLimit);
+    }
+  }
+
+  function renderTestPosture(s, j) {
+    var p = j.posture || {};
+    var expect = j.expect || 'idle';
+    var tilt = Number(p.tiltDeg) || 0;
+    var standDeg = Number(p.standAngleDeg) || 0;
+    var proneDeg = Number(p.proneAngleDeg) || 0;
+    var prone = p.posture !== 'standing';
+    var tone = 'ok';
+    if (expect === 'stand' || expect === 'prone') {
+      var reached = expect === 'stand' ? tilt >= standDeg : tilt <= proneDeg;
+      tone = reached ? 'ok' : 'warn';
+    } else if (prone && tilt > Math.min(standDeg - 10, proneDeg + 20)) tone = 'bad';
+    else if (!prone && tilt < Math.max(proneDeg + 10, standDeg - 15)) tone = 'bad';
+    setTone('tpPostureLight', tone);
+    setVal('tpPostureVal', t(prone ? '趴姿' : '直立') + ' · ' + t('倾角') + ' ' + fmtDeg(tilt)
+      + ' · ' + t('趴下 ≤ {prone}°，直立 ≥ {stand}°', { prone: fmtNum(proneDeg, 0), stand: fmtNum(standDeg, 0) }));
+  }
+
+  function renderTestHeading(s, j) {
+    var h = j.heading || {};
+    var expect = j.expect || 'idle';
+    var delta = Number(h.delta) || 0;
+    var tol = Number(h.tolerance) || 0;
+    var low = h.confidence === 'low';
+    var tone = low ? 'warn' : (expect === 'move' && Math.abs(delta) > tol ? 'bad' : 'ok');
+    setTone('tpHeadingLight', tone);
+    setVal('tpHeadingVal', t('偏差') + ' ' + fmtSigned(delta) + ' / ' + t('容差') + ' ' + fmtDeg(tol)
+      + ' · ' + t(low ? '置信度低' : '置信度高'));
+    var sub = $('#tpHeadingSub');
+    if (sub) {
+      var reasonText = low ? headingReasonText(h.reason || '') : '';
+      sub.textContent = reasonText;
+      sub.classList.toggle('hidden', !reasonText);
+    }
+  }
+
+  function renderTestExpect(s, j, remainSec) {
+    setTone('tpExpectLight', testExpectTone(s, j));
+    setVal('tpExpectVal', testExpectText(s, j, remainSec));
+  }
+
   function renderSnapshot(s) {
     renderPrompt(s);
     renderCalibOverlay(s, 0);
@@ -813,8 +1079,10 @@
     renderHeadingWarn(s);
     renderEnergy(s);
     renderLevel(s);
+    renderRecent(s, 0);
     renderTiles(s);
     renderAddon(s);
+    renderTestPanel(s, 0);
     renderDir(s);
   }
 
@@ -825,6 +1093,7 @@
     var banner = $('#promptBanner');
     if (banner) banner.classList.remove('violating');
     renderCalibOverlay(null, 0);
+    renderTestPanel(null, 0);
     updateControls(null);
   }
 
@@ -883,6 +1152,8 @@
       lastPromptSeq = 0;
       lastShocks = 0;
       lastViolationAt = 0;
+      lastToastViolationAt = 0;
+      toastBaseline = false;
       shockBaseline = false;
       ui.cmdKey = '';
       wasWaitCalib = false;
@@ -894,6 +1165,7 @@
     voicePlayer.setEnabled(voiceEnabled);
     handleVoice(snapshot);
     handleShockFlash(snapshot);
+    handleViolationToast(snapshot);
     handleHostCalibration(snapshot);
     renderSnapshot(snapshot);
     updateControls(snapshot);
@@ -1037,6 +1309,11 @@
       recal.disabled = !can || !running;
       recal.textContent = t(s && s.phase === 'WAIT_CALIB' ? '开始校准' : '重新校准');
     }
+    var testRecal = $('#testRecalBtn');
+    if (testRecal) {
+      testRecal.disabled = !can || !running;
+      testRecal.textContent = t(s && s.phase === 'WAIT_CALIB' ? '开始校准' : '重新校准');
+    }
     var stopBtn = $('#stopBtn');
     if (stopBtn) {
       stopBtn.disabled = !can || !running;
@@ -1062,6 +1339,8 @@
     }
     renderCalibOverlay(s, extra);
     renderCompass(s);
+    updateRecentAge(s, extra);
+    renderTestPanel(s, extra);
     var readyAt = Number(s.manualShockReadyAtMs) || 0;
     var left = Math.max(0, readyAt - now);
     var val = $('#shockValue');
@@ -1110,6 +1389,12 @@
     var recal = $('#recalBtn');
     if (recal) {
       recal.addEventListener('click', function () { send('recalibrate'); });
+    }
+    var testRecal = $('#testRecalBtn');
+    if (testRecal) {
+      testRecal.addEventListener('click', function () {
+        if (!testRecal.disabled) send('recalibrate');
+      });
     }
     var stopBtn = $('#stopBtn');
     if (stopBtn) {

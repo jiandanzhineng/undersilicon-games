@@ -14,7 +14,7 @@
 // accel int16×0.00478515625 m/s²，gyro int16×0.0625 °/s，小端十六进制。
 
 const GAME_ID = 'rc-car';
-const VERSION = '1.0.12';
+const VERSION = '1.0.13';
 const TITLE = '遥控车';
 
 const LOG_LIMIT = 20;
@@ -94,6 +94,7 @@ const PARAMS = [
   { key: 'calibSec', type: 'number', default: 3, min: 2, max: 10, step: 1, label: '校准时长', unit: '秒', group: 'core', description: '开局保持静止采集基线的时长' },
   { key: 'calibCountdownSec', type: 'number', default: 5, min: 0, max: 15, step: 1, label: '校准倒计时', unit: '秒', group: 'core', description: '点开始校准后，等几秒再开始采集，留时间趴好' },
   { key: 'voiceEnabled', type: 'boolean', default: true, label: '语音播报', group: 'core', description: '执行端是否播放口令语音' },
+  { key: 'testMode', type: 'boolean', default: false, label: '测试模式', group: 'core', description: '违规只提示原因、不电击、不升档，用来自测动作和校准', required: false },
   { key: 'motionAccelStd', type: 'number', default: 0.15, min: 0.05, max: 5, step: 0.05, label: '动作加速度阈值', unit: 'm/s²', group: 'difficulty', description: '加速度模长标准差超过基线多少算在动', required: false },
   { key: 'motionGyroDps', type: 'number', default: 20, min: 2, max: 200, step: 1, label: '动作角速度阈值', unit: '°/s', group: 'difficulty', description: '角速度均值超过基线多少算在动', required: false },
   { key: 'headingTolerance', type: 'number', default: 35, min: 10, max: 90, step: 1, label: '朝向容差', unit: '°', group: 'difficulty', description: '前进/后退时允许在短时间窗口内偏离参考朝向的角度（窗口取反应时间与 2 秒的较大值）', required: false },
@@ -646,6 +647,7 @@ class RcCarCore {
       magAccuracy: rt.magAccuracy,
       turnInvert: !!this.cfg.turnInvert,
       voiceEnabled: this.cfg.voiceEnabled !== false,
+      testMode: !!this.cfg.testMode,
       motion,
       sensorOnline: !!rt.sensorOnline,
       raw: {
@@ -695,6 +697,8 @@ class RcCarCore {
         edgingPhase: this.cfg.addonMode === 2 ? rt.edgingPhase : null,
       },
       lastViolation: rt.lastViolation ? { ...rt.lastViolation } : null,
+      recentResults: rt.recentResults.map((row) => ({ ...row })),
+      judge: this._judgeSnapshot(nowMs, motion),
       prompt: rt.prompt ? { key: rt.prompt.key, seq: rt.prompt.seq } : null,
       manualShockReadyAtMs: rt.manualShockReadyAtMs || 0,
       // 宿主不转发 result.logs，页面要看到日志只能随快照下发（与 maid/surge 一致）
@@ -745,6 +749,78 @@ class RcCarCore {
       gravity: cal.gravity ? cal.gravity.slice() : null,
       accelStd: cal.accelStd,
       gyroMean: cal.gyroMean,
+    };
+  }
+
+  // 当前期望（测试面板展示用）：calibrate/idle/move/turn/stand/prone/stop
+  _judgeExpect() {
+    const rt = this.rt;
+    const command = rt.command;
+    let expect = 'idle';
+    let expectDeadlineMs = null;
+    if (rt.running && !rt.ended) {
+      const phase = rt.phase;
+      if (phase === PHASE.WAIT_CALIB || phase === PHASE.COUNTDOWN || phase === PHASE.CALIBRATING) {
+        expect = 'calibrate';
+        if (phase === PHASE.COUNTDOWN) expectDeadlineMs = rt.calibCountdownEndMs || null;
+        else if (phase === PHASE.CALIBRATING) expectDeadlineMs = rt.calibEndMs || null;
+      } else if (phase === PHASE.MOVING && command && DRIVE_CMDS.has(command.cmd)) {
+        expect = 'move';
+        expectDeadlineMs = command.deadlineMs || null;
+      } else if (phase === PHASE.TURNING && command && TURN_CMDS.has(command.cmd)) {
+        expect = 'turn';
+        expectDeadlineMs = command.deadlineMs || null;
+      } else if (phase === PHASE.POSTURE && command && POSTURE_CMDS.has(command.cmd)) {
+        expect = command.cmd === 'stand' ? 'stand' : 'prone';
+        expectDeadlineMs = command.deadlineMs || null;
+      } else if (phase === PHASE.STOPPED && rt.stoppedAtMs > 0
+        && (rt.lastUpdateTs || 0) < rt.stoppedAtMs + Math.max(0, this.cfg.stopGraceSec) * 1000) {
+        // 刚停下的缓冲期；缓冲过后的持续静止检查算待命（待命也要静止）
+        expect = 'stop';
+        expectDeadlineMs = rt.stoppedAtMs + Math.max(0, this.cfg.stopGraceSec) * 1000;
+      }
+    }
+    return { expect, expectDeadlineMs };
+  }
+
+  // 测试面板用：汇总当前判定相关的实时量（复用现有函数，不参与判定）
+  _judgeSnapshot(nowMs, motion) {
+    const rt = this.rt;
+    const cfg = this.cfg;
+    const command = rt.command;
+    const heading = this._heading();
+    const headingRef = command ? command.headingRef : heading;
+    let delta = heading - headingRef;
+    if (command && DRIVE_CMDS.has(command.cmd)) {
+      delta = this._epochSmoothedHeading(nowMs, command) - this._offHeadingWindowRef(nowMs, command).refHeading;
+    }
+    const expectInfo = this._judgeExpect();
+    const imuAgeMs = rt.hasImu && Number.isFinite(rt.lastImuFrameAtMs)
+      ? Math.max(0, Math.round(nowMs - rt.lastImuFrameAtMs))
+      : null;
+    return {
+      motion: {
+        moving: !!motion.moving,
+        accelStd: round2(motion.accelStd),
+        accelLimit: round2(rt.baseline.accelStd + cfg.motionAccelStd),
+        gyroMean: round2(motion.gyroMean),
+        gyroLimit: round2(rt.baseline.gyroMean + cfg.motionGyroDps),
+      },
+      heading: {
+        delta: round1(delta),
+        tolerance: round2(cfg.headingTolerance),
+        confidence: this._headingConfidence(),
+        reason: this._headingConfidenceReason(),
+      },
+      posture: {
+        posture: rt.posture,
+        tiltDeg: round1(this._tiltDeg()),
+        standAngleDeg: round2(cfg.standAngleDeg),
+        proneAngleDeg: round2(cfg.proneAngleDeg),
+      },
+      imuAgeMs,
+      expect: expectInfo.expect,
+      expectDeadlineMs: expectInfo.expectDeadlineMs,
     };
   }
 
@@ -845,6 +921,7 @@ class RcCarCore {
       imuDeviceId: '',
       hasImu: false,
       lastImuAtMs: 0,
+      lastImuFrameAtMs: null,
       sensorOnline: false,
       motionSamples: [],
       command: null,
@@ -856,6 +933,7 @@ class RcCarCore {
       compliantStreak: 0,
       stats: { commands: 0, completed: 0, violations: 0, violatedCommands: 0, shocks: 0, manualShocks: 0 },
       lastViolation: null,
+      recentResults: [],
       addonOk: null,
       addonBelowSinceMs: 0,
       addonPromptArmed: true,
@@ -1373,6 +1451,7 @@ class RcCarCore {
     if (devId) this.rt.imuDeviceId = devId;
     this.rt.hasImu = true;
     this.rt.lastImuAtMs = nowMs;
+    if (Number.isFinite(nowMs)) this.rt.lastImuFrameAtMs = nowMs;
   }
 
   _onMagAccuracy(nowMs, value, devId = '') {
@@ -2032,10 +2111,16 @@ class RcCarCore {
     }
   }
 
+  _pushRecentResult(entry) {
+    const list = this.rt.recentResults;
+    list.unshift(entry);
+    if (list.length > 8) list.length = 8;
+  }
+
   _violate(nowMs, reason, options = {}) {
     const rt = this.rt;
+    const testMode = !!this.cfg.testMode;
     rt.stats.violations += 1;
-    rt.lastViolation = { reason, atMs: nowMs };
     rt.compliantStreak = 0;
     if (rt.command) {
       rt.command.status = 'violating';
@@ -2049,6 +2134,7 @@ class RcCarCore {
     this._emitPrompt(options.prompt || 'violation', nowMs);
     const reasonInfo = this._violationReasonInfo(nowMs, reason);
     const durationMs = Math.round(clamp(this.cfg.shockDurationMs, 100, 5000));
+    const cmd = rt.command ? rt.command.cmd : null;
     if (this._turnViolated) {
       const shock = this._turnShock || { level: rt.level, voltage: this._levelVoltage(), durationMs };
       const detail = this._violationDetail(reason, reasonInfo, {
@@ -2058,14 +2144,42 @@ class RcCarCore {
         escalated: false,
         merged: true,
       });
-      this._log('warn', `同一时刻多条违规，合并为一次电击（${reasonInfo.label}）`, nowMs, detail);
+      if (testMode) detail.test = true;
+      rt.lastViolation = {
+        reason, label: reasonInfo.label, message: reasonInfo.message, atMs: nowMs, cmd,
+        level: shock.level, voltage: shock.voltage, durationMs: shock.durationMs,
+        test: testMode, merged: true,
+      };
+      this._pushRecentResult({
+        kind: 'violation', atMs: nowMs, cmd, reason,
+        label: reasonInfo.label, message: reasonInfo.message,
+        voltage: shock.voltage, test: testMode,
+      });
+      const mergedMsg = testMode
+        ? `测试模式：不服从（${reasonInfo.message}），本应电击 ${shock.voltage}V，未执行`
+        : `同一时刻多条违规，合并为一次电击（${reasonInfo.label}）`;
+      this._log('warn', mergedMsg, nowMs, detail);
       return;
     }
     this._turnViolated = true;
     const level = rt.level;
     const voltage = this._levelVoltage();
-    const escalate = options.escalate !== false && this.cfg.escalation && rt.level < this._maxLevel();
+    const escalate = !testMode && options.escalate !== false && this.cfg.escalation && rt.level < this._maxLevel();
     const detail = this._violationDetail(reason, reasonInfo, { level, voltage, durationMs, escalated: escalate });
+    if (testMode) detail.test = true;
+    rt.lastViolation = {
+      reason, label: reasonInfo.label, message: reasonInfo.message, atMs: nowMs, cmd,
+      level, voltage, durationMs, test: testMode,
+    };
+    this._pushRecentResult({
+      kind: 'violation', atMs: nowMs, cmd, reason,
+      label: reasonInfo.label, message: reasonInfo.message, voltage, test: testMode,
+    });
+    if (testMode) {
+      this._turnShock = { level, voltage, durationMs };
+      this._log('warn', `测试模式：不服从（${reasonInfo.message}），本应电击 ${voltage}V，未执行`, nowMs, detail);
+      return;
+    }
     rt.stats.shocks += 1;
     this._turnShock = { level, voltage, durationMs };
     this._effects.push({ type: 'device.shock', role: 'punish', voltage, durationMs });
@@ -2290,6 +2404,10 @@ class RcCarCore {
     const rt = this.rt;
     rt.stats.completed += 1;
     rt.compliantStreak += 1;
+    const cmdText = CMD_TEXT[cmd] || cmd || '--';
+    this._pushRecentResult({
+      kind: 'complete', atMs: nowMs, cmd: cmd || null, label: '完成', message: `${cmdText} 完成`,
+    });
     if (this.cfg.escalation && rt.compliantStreak >= Math.max(1, Math.round(this.cfg.deescalateAfter))) {
       rt.compliantStreak = 0;
       if (rt.level > 1) {

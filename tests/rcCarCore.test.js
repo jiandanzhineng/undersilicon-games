@@ -647,6 +647,7 @@ describe('参数', () => {
       calibSec: 3,
       calibCountdownSec: 5,
       voiceEnabled: true,
+      testMode: false,
       motionAccelStd: 0.15,
       motionGyroDps: 20,
       headingTolerance: 35,
@@ -3817,5 +3818,414 @@ describe('v1.0.12 页面：校准浮层、复用上次校准与按键提示', ()
       startedAtMs: 1000, savedCalibAvailable: false, savedCalibBlockedReason: 'addon', addon: { mode: 1 },
     });
     expect(host.sent.filter((row) => row.action === 'offer-saved-calib')).toEqual([]);
+  });
+});
+
+describe('v1.0.13 测试模式与最近判定', () => {
+  test('testMode 违规：照常计违规、标 violating、发 violation prompt，但不出电击、不升档、不加 shocks，日志标 test', () => {
+    const core = calibrated({ testMode: true });
+    expect(core.snapshot().testMode).toBe(true);
+    const pressed = core.action('press', { cmd: 'forward' }, 3500);
+    const runs = stepLoop(core, 3550, 6600, () => still(), { refill: { cmd: 'forward', nextAt: 3900 } });
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+    expect(promptsOf(runs, pressed.snapshot.prompt.seq).map((row) => row.key)).toEqual(['violation']);
+    const snap = core.snapshot();
+    expect(snap.level).toBe(1);
+    expect(snap.stats.violations).toBe(1);
+    expect(snap.stats.violatedCommands).toBe(1);
+    expect(snap.stats.shocks).toBe(0);
+    expect(snap.command).toMatchObject({ cmd: 'forward', status: 'violating' });
+    expect(snap.lastViolation).toMatchObject({
+      reason: 'no-start', cmd: 'forward', level: 1, voltage: 10, durationMs: 1000, test: true,
+    });
+    expect(snap.lastViolation.atMs).toBeGreaterThanOrEqual(6500);
+    expect(snap.lastViolation.label).toBe('未起步');
+    expect(snap.lastViolation.message).toContain('未起步');
+    expect(snap.lastViolation.message).toContain('m/s²');
+    const testLog = runs.flatMap((r) => r.result.logs).find((l) => l.detail && l.detail.event === 'violation');
+    expect(testLog.message).toBe(`测试模式：不服从（${snap.lastViolation.message}），本应电击 10V，未执行`);
+    expect(testLog.detail.test).toBe(true);
+    // 手动电击在测试模式照常可用
+    const manual = core.action('shock', {}, 6700);
+    expect(effectsOf([{ ts: 6700, result: manual }], 'device.shock')).toHaveLength(1);
+    expect(core.snapshot().stats.manualShocks).toBe(1);
+  });
+
+  test('正常模式 lastViolation 字段齐全且有电压，并升档电击', () => {
+    const core = calibrated();
+    core.action('press', { cmd: 'forward' }, 3500);
+    const runs = stepLoop(core, 3550, 6600, () => still(), { refill: { cmd: 'forward', nextAt: 3900 } });
+    expect(effectsOf(runs, 'device.shock')).toHaveLength(1);
+    const snap = core.snapshot();
+    expect(snap.testMode).toBe(false);
+    expect(snap.level).toBe(2);
+    expect(snap.stats.shocks).toBe(1);
+    expect(snap.lastViolation).toEqual({
+      reason: 'no-start',
+      label: '未起步',
+      message: expect.stringContaining('未起步'),
+      atMs: expect.any(Number),
+      cmd: 'forward',
+      level: 1,
+      voltage: 10,
+      durationMs: 1000,
+      test: false,
+    });
+    expect(snap.lastViolation.merged).toBeUndefined();
+  });
+
+  test('recentResults 记录完成与违规（最新在前，上限 8）', () => {
+    const core = calibrated({ deescalateAfter: 50 });
+    core.action('press', { cmd: 'forward' }, 3500);
+    stepLoop(core, 3550, 7000, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
+    core.action('release', { cmd: 'forward' }, 7050);
+    stepLoop(core, 7100, 9300, () => still());
+    let snap = core.snapshot();
+    expect(snap.recentResults).toHaveLength(1);
+    expect(snap.recentResults[0]).toMatchObject({
+      kind: 'complete', cmd: 'forward', label: '完成', message: '前进 完成',
+    });
+    expect(snap.recentResults[0].atMs).toBeGreaterThanOrEqual(8500);
+    let t = 9350;
+    for (let i = 0; i < 5; i += 1) {
+      core.action('press', { cmd: 'right' }, t);
+      core.action('release', { cmd: 'right' }, t + 50);
+      stepLoop(core, t + 100, t + 3100, () => still());
+      t += 3200;
+    }
+    snap = core.snapshot();
+    expect(snap.stats.violations).toBe(5);
+    expect(snap.recentResults).toHaveLength(6);
+    expect(snap.recentResults[0]).toMatchObject({
+      kind: 'violation', cmd: 'right', reason: 'turn-timeout', label: '转向不足', test: false,
+    });
+    expect(snap.recentResults[0].message).toContain('转向不足');
+    expect(snap.recentResults[0].voltage).toBeGreaterThanOrEqual(10);
+    expect(snap.recentResults[5]).toMatchObject({ kind: 'complete', cmd: 'forward' });
+    for (let i = 0; i < 4; i += 1) {
+      core.action('press', { cmd: 'right' }, t);
+      core.action('release', { cmd: 'right' }, t + 50);
+      stepLoop(core, t + 100, t + 3100, () => still());
+      t += 3200;
+    }
+    snap = core.snapshot();
+    expect(snap.recentResults).toHaveLength(8);
+    expect(snap.recentResults.every((row) => row.kind === 'violation')).toBe(true);
+    expect(snap.recentResults[0].atMs).toBeGreaterThan(snap.recentResults[7].atMs);
+    // 重新开局清空
+    core.stop(999999, 'stop');
+    core.start(1000000);
+    expect(core.snapshot().recentResults).toEqual([]);
+    expect(core.snapshot().lastViolation).toBeNull();
+  });
+
+  test('合并违规：lastViolation 更新为最新一条并带 merged:true，电压用本 tick 那次；测试模式同样合并但不电', () => {
+    const build = (testMode) => {
+      const core = calibrated(
+        { addonMode: 1, pelvicDelta: 3, pelvicGraceSec: 0.5, pelvicOnlyMoving: true, reactionSec: 3, testMode },
+        { pressure: 10 },
+      );
+      core.action('press', { cmd: 'forward' }, 3500);
+      stepTilted(core, 3550, 4000, (t) => tiltedSample((t - 3500) * 0.08, 0, { pressure: 8 }));
+      const merged = core.step({
+        nowMs: 4050,
+        events: tiltedEvents(tiltedSample(50, 0, { pressure: 8 })),
+      });
+      return { core, merged };
+    };
+    const normal = build(false);
+    expect(normal.merged.effects.filter((e) => e.type === 'device.shock')).toHaveLength(1);
+    expect(normal.core.snapshot().lastViolation).toMatchObject({
+      reason: 'posture-broken', merged: true, voltage: 10, level: 1, test: false,
+    });
+    expect(normal.core.snapshot().lastViolation.label).toBe('姿态失守');
+    const test = build(true);
+    expect(test.merged.effects.filter((e) => e.type === 'device.shock')).toHaveLength(0);
+    expect(test.core.snapshot().stats.violations).toBe(2);
+    expect(test.core.snapshot().stats.shocks).toBe(0);
+    expect(test.core.snapshot().lastViolation).toMatchObject({
+      reason: 'posture-broken', merged: true, voltage: 10, level: 1, test: true,
+    });
+    expect(test.merged.logs.filter((l) => l.detail && l.detail.event === 'violation')
+      .every((l) => l.message.includes('测试模式：不服从') && l.detail.test === true)).toBe(true);
+  });
+
+  test('judge 快照：未开局/无 IMU 不抛错；校准、待命、前进、转向、起趴、停止各期望与字段齐全', () => {
+    const fresh = new RcCarCore();
+    expect(() => fresh.snapshot()).not.toThrow();
+    let snap = fresh.snapshot();
+    expect(snap.judge).toMatchObject({
+      motion: { moving: false, accelStd: 0, accelLimit: 0.15, gyroMean: 0, gyroLimit: 20 },
+      heading: { tolerance: 35, confidence: 'high' },
+      posture: { posture: 'prone', tiltDeg: 0, standAngleDeg: 55, proneAngleDeg: 25 },
+      imuAgeMs: null,
+      expect: 'idle',
+      expectDeadlineMs: null,
+    });
+    expect(snap.recentResults).toEqual([]);
+    expect(snap.testMode).toBe(false);
+
+    const core = new RcCarCore({ params: { calibCountdownSec: 0 } });
+    core.start(0);
+    snap = core.snapshot();
+    expect(snap.judge.expect).toBe('calibrate');
+    expect(snap.judge.expectDeadlineMs).toBeNull();
+    expect(snap.judge.imuAgeMs).toBeNull();
+    core.action('recalibrate', {}, 0);
+    core.step({ nowMs: 50, events: imuEvents(still()) });
+    expect(core.snapshot().judge.imuAgeMs).toBe(0);
+    stepLoop(core, 100, CALIB_END_MS, () => still());
+    snap = core.snapshot();
+    expect(snap.judge.expect).toBe('stop');
+    expect(snap.judge.expectDeadlineMs).toBe(CALIB_END_MS + 1500);
+    expect(snap.judge.motion.accelLimit).toBeCloseTo(0.15, 1);
+    expect(snap.judge.motion.gyroLimit).toBeGreaterThanOrEqual(20);
+    expect(snap.judge.motion.gyroLimit).toBeLessThan(20.5);
+
+    // 前进：move + 指令 deadline；在动、朝向偏差与容差
+    core.action('press', { cmd: 'forward' }, 3100);
+    const moving = stepLoop(core, 3150, 3500, (t) => crawling(t));
+    snap = moving[moving.length - 1].result.snapshot;
+    expect(snap.judge.expect).toBe('move');
+    expect(snap.judge.expectDeadlineMs).toBe(6100);
+    expect(snap.judge.motion.moving).toBe(true);
+    expect(snap.judge.heading).toMatchObject({ tolerance: 35, confidence: 'high' });
+    expect(typeof snap.judge.heading.delta).toBe('number');
+    core.action('release', { cmd: 'forward' }, 3550);
+    snap = core.snapshot();
+    expect(snap.judge.expect).toBe('stop');
+    expect(snap.judge.expectDeadlineMs).toBe(5050);
+
+    // 转向：turn + deadline
+    core.action('press', { cmd: 'right' }, 5100);
+    snap = core.snapshot();
+    expect(snap.judge.expect).toBe('turn');
+    expect(snap.judge.expectDeadlineMs).toBe(8100);
+    core.action('release', { cmd: 'right' }, 5150);
+    stepLoop(core, 5200, 8100, () => still());
+    // 起趴：stand / prone + deadline
+    core.action('press', { cmd: 'stand' }, 8200);
+    snap = core.snapshot();
+    expect(snap.judge.expect).toBe('stand');
+    expect(snap.judge.expectDeadlineMs).toBe(8200 + 4000);
+    stepTilted(core, 8250, 9500, (t) => tiltedSample(Math.min(70, (t - 8200) * 0.1)));
+    snap = core.snapshot();
+    expect(snap.judge.posture.posture).toBe('standing');
+    expect(snap.judge.posture.tiltDeg).toBeGreaterThanOrEqual(55);
+    expect(snap.judge.expect).toBe('stop');
+    core.action('press', { cmd: 'prone' }, 9600);
+    snap = core.snapshot();
+    expect(snap.judge.expect).toBe('prone');
+    expect(snap.judge.expectDeadlineMs).toBe(9600 + 4000);
+  });
+
+  test('setParams 中途开关 testMode 立即生效：违规先电击、开启后不电击、关闭后恢复电击', () => {
+    const core = calibrated();
+    core.action('press', { cmd: 'right' }, 3500);
+    core.action('release', { cmd: 'right' }, 3600);
+    const first = stepLoop(core, 3650, 6700, () => still());
+    expect(effectsOf(first, 'device.shock')).toHaveLength(1);
+    expect(core.snapshot().testMode).toBe(false);
+    expect(core.snapshot().level).toBe(2);
+
+    expect(core.setParams({ testMode: true }).ok).toBe(true);
+    expect(core.snapshot().testMode).toBe(true);
+    core.action('press', { cmd: 'right' }, 6750);
+    core.action('release', { cmd: 'right' }, 6800);
+    const second = stepLoop(core, 6850, 9900, () => still());
+    expect(effectsOf(second, 'device.shock')).toEqual([]);
+    expect(core.snapshot().stats.violations).toBe(2);
+    expect(core.snapshot().level).toBe(2);
+    expect(core.snapshot().stats.shocks).toBe(1);
+    expect(core.snapshot().lastViolation).toMatchObject({ test: true, voltage: 15, level: 2 });
+
+    expect(core.setParams({ testMode: false }).ok).toBe(true);
+    core.action('press', { cmd: 'right' }, 9950);
+    core.action('release', { cmd: 'right' }, 10000);
+    const third = stepLoop(core, 10050, 13100, () => still());
+    expect(effectsOf(third, 'device.shock')).toHaveLength(1);
+    expect(effectsOf(third, 'device.shock')[0].voltage).toBe(15);
+    expect(core.snapshot().level).toBe(3);
+    expect(core.snapshot().lastViolation).toMatchObject({ test: false, voltage: 15, level: 2 });
+  });
+});
+
+describe('v1.0.13 页面：测试面板与最近判定', () => {
+  const gameJs = fs.readFileSync(path.join(CORE_DIR, 'game.js'), 'utf8');
+  const vm = require('vm');
+
+  function mount() {
+    const elements = new Map();
+    const sent = [];
+    let snapshotCb = null;
+    function makeEl(sel) {
+      if (elements.has(sel)) return elements.get(sel);
+      const classes = new Set();
+      const attrs = {};
+      const listeners = {};
+      const el = {
+        tagName: 'DIV', disabled: false, textContent: '', innerHTML: '', className: '', style: {},
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+        closest: () => ({ setAttribute: () => {} }),
+        appendChild: () => {},
+        classList: {
+          add: (c) => classes.add(c),
+          remove: (c) => classes.delete(c),
+          toggle: (c, on) => {
+            const next = on === undefined ? !classes.has(c) : !!on;
+            if (next) classes.add(c); else classes.delete(c);
+            return next;
+          },
+          contains: (c) => classes.has(c),
+        },
+        addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+        click: () => (listeners.click || []).forEach((fn) => fn({ preventDefault: () => {}, detail: 1 })),
+      };
+      elements.set(sel, el);
+      return el;
+    }
+    const bridge = {
+      mode: 'host',
+      onSnapshot: (cb) => { snapshotCb = cb; },
+      sendAction: (action, payload) => { sent.push({ action, payload }); return Promise.resolve(); },
+      start: () => {},
+    };
+    const t = (zh, vars) => String(zh).replace(/\{(\w+)\}/g, (m, k) => (vars && vars[k] != null ? String(vars[k]) : m));
+    const context = {
+      window: {
+        GameRuntimeBridge: bridge,
+        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        addEventListener: () => {},
+        matchMedia: () => ({ matches: true }),
+      },
+      GameI18n: { t, locale: () => 'zh', apply: () => {} },
+      document: {
+        readyState: 'complete',
+        hidden: false,
+        createElement: () => makeEl('dyn-' + Math.random()),
+        createElementNS: () => makeEl('svg-' + Math.random()),
+        querySelector: (sel) => makeEl(sel),
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      Audio: function Audio() {
+        return { addEventListener: () => {}, removeEventListener: () => {}, play: () => Promise.resolve(), pause: () => {} };
+      },
+      setInterval: () => 1,
+      clearInterval: () => {},
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      Date, Math, Number, String, Object, Array, JSON, console,
+    };
+    context.window.document = context.document;
+    vm.runInNewContext(gameJs, context);
+    return { sent, el: (sel) => makeEl(sel), push: (status, snap) => snapshotCb(status, snap) };
+  }
+
+  const baseSnap = {
+    running: true, ended: false, paused: false, phase: 'STOPPED', posture: 'prone',
+    startedAtMs: 1000, elapsedMs: 4000, voiceEnabled: false, sensorOnline: true,
+    stats: { shocks: 0, violations: 0 }, recentResults: [], lastViolation: null,
+  };
+
+  test('正常模式：隐藏测试面板与 pill；最近判定显示惩罚原因、相对时间与记录列表，新违规弹 toast', () => {
+    const app = mount();
+    app.push({}, baseSnap);
+    expect(app.el('#testPanel').classList.contains('hidden')).toBe(true);
+    expect(app.el('#testModePill').classList.contains('hidden')).toBe(true);
+    expect(app.el('#lastViolationMsg').textContent).toBe('还没有惩罚');
+    expect(app.el('#recentResults').innerHTML).toContain('暂无判定记录');
+
+    const violation = {
+      reason: 'no-start', label: '未起步', message: '未起步：加速度波动 0.02/0.15m/s²，角速度 0.2/20.0°/s',
+      atMs: 2500, cmd: 'forward', level: 1, voltage: 10, durationMs: 1000, test: false,
+    };
+    const snap = {
+      ...baseSnap,
+      lastViolation: violation,
+      recentResults: [
+        { kind: 'violation', atMs: 2500, cmd: 'forward', reason: 'no-start', label: '未起步', message: violation.message, voltage: 10, test: false },
+        { kind: 'complete', atMs: 2000, cmd: 'forward', label: '完成', message: '前进 完成' },
+      ],
+    };
+    app.push({}, snap);
+    expect(app.el('#lastViolationMsg').textContent).toBe(violation.message);
+    expect(app.el('#lastViolationMeta').textContent).toBe('2 秒前 · 前进 · 电击 10V');
+    expect(app.el('#toast').textContent).toBe(violation.message);
+    expect(app.el('#toast').classList.contains('show')).toBe(true);
+    const listHtml = app.el('#recentResults').innerHTML;
+    expect(listHtml).toContain('rr-item violation');
+    expect(listHtml).toContain('rr-item complete');
+    expect(listHtml).toContain('00:01');
+    expect(listHtml).toContain('前进 完成');
+    // 同一 atMs 的后续快照不重复弹 toast
+    app.el('#toast').classList.remove('show');
+    app.push({}, snap);
+    expect(app.el('#toast').classList.contains('show')).toBe(false);
+  });
+
+  test('测试模式：显示 pill 与测试面板、当前判定与剩余秒数、测试违规 banner，重新校准按钮可用', () => {
+    const app = mount();
+    const judge = {
+      motion: { moving: true, accelStd: 1.8, accelLimit: 0.15, gyroMean: 31.8, gyroLimit: 20.2 },
+      heading: { delta: -4.5, tolerance: 35, confidence: 'high', reason: '' },
+      posture: { posture: 'prone', tiltDeg: 2, standAngleDeg: 55, proneAngleDeg: 25 },
+      imuAgeMs: 40,
+      expect: 'move',
+      expectDeadlineMs: 8000,
+    };
+    app.push({}, {
+      ...baseSnap,
+      testMode: true,
+      phase: 'MOVING',
+      magAccuracy: 3,
+      command: { cmd: 'forward', held: true, sinceMs: 3000, deadlineMs: 8000, progressDeg: 0, targetDeg: 0, status: 'pending' },
+      judge,
+    });
+    expect(app.el('#testPanel').classList.contains('hidden')).toBe(false);
+    expect(app.el('#testModePill').classList.contains('hidden')).toBe(false);
+    expect(app.el('#tpSensorVal').textContent).toBe('在线 · 数据间隔 40 ms · 磁精度 3/3');
+    expect(app.el('#tpSensorLight').getAttribute('data-tone')).toBe('ok');
+    expect(app.el('#tpCalibVal').textContent).toBe('已校准');
+    expect(app.el('#tpMotionVal').textContent).toContain('在动');
+    expect(app.el('#tpMotionVal').textContent).toContain('1.80/0.15 m/s²');
+    expect(app.el('#tpAccelBar').classList.contains('over')).toBe(true);
+    expect(app.el('#tpPostureVal').textContent).toContain('趴姿');
+    expect(app.el('#tpPostureVal').textContent).toContain('2.0°');
+    expect(app.el('#tpHeadingVal').textContent).toBe('偏差 -4.5° / 容差 35.0° · 置信度高');
+    expect(app.el('#tpExpectVal').textContent).toBe('前进中：要一直在动，朝向偏差不超过 35° · 剩余 3 秒');
+    expect(app.el('#tpExpectLight').getAttribute('data-tone')).toBe('ok');
+    expect(app.el('#testRecalBtn').disabled).toBe(false);
+    app.el('#testRecalBtn').click();
+    expect(app.sent[app.sent.length - 1]).toEqual({ action: 'recalibrate', payload: {} });
+
+    // 低置信度显示原因；测试模式违规 banner 区分文字；停止期望
+    app.push({}, {
+      ...baseSnap,
+      testMode: true,
+      phase: 'STOPPED',
+      magAccuracy: 1,
+      prompt: { key: 'violation', seq: 3 },
+      lastViolation: {
+        reason: 'not-stopped', label: '未停止', message: '未停止：加速度波动 0.02/0.15m/s²，角速度 0.2/20.0°/s',
+        atMs: 4500, cmd: null, level: 1, voltage: 10, durationMs: 1000, test: true,
+      },
+      judge: {
+        ...judge,
+        heading: { delta: 0, tolerance: 35, confidence: 'low', reason: 'mag' },
+        motion: { moving: false, accelStd: 0.02, accelLimit: 0.15, gyroMean: 0.2, gyroLimit: 20.2 },
+        expect: 'stop',
+        expectDeadlineMs: 5500,
+      },
+    });
+    expect(app.el('#tpSensorLight').getAttribute('data-tone')).toBe('warn');
+    expect(app.el('#tpHeadingLight').getAttribute('data-tone')).toBe('warn');
+    expect(app.el('#tpHeadingSub').textContent).toContain('磁场受干扰或未校准');
+    expect(app.el('#tpHeadingSub').classList.contains('hidden')).toBe(false);
+    expect(app.el('#tpExpectVal').textContent).toContain('已停下：缓冲结束后要保持静止');
+    expect(app.el('#promptText').textContent).toBe('违规（测试，未电击） · 未停止');
+    expect(app.el('#lastViolationMeta').textContent).toBe('0 秒前 · 未停止 · 测试模式 未电击');
   });
 });

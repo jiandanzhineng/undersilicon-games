@@ -10,8 +10,8 @@
   "title": "遥控车",
   "description": "A 端发出前进、后退、左右转、立起来、爬下口令，B 端戴 DAN01 照做；不服从时 CUNZHI01 电击，档位逐级加强。",
   "howTo": "1. 映射 DAN01 姿态传感器（必需）\n2. 映射电击设备（必需）\n3. 附加规则开启时再映射提肛压力传感器\n4. 开始后按「开始校准」，倒计时内趴好（手和膝盖着地，DAN01 绑在后腰或背上），校准期间别动；A 端按方向键与起趴键指挥，两端均可随时急停",
-  "version": "1.0.12",
-  "releaseNotes": "校准改为醒目的全屏引导，可复用上次校准；按键无效时给出提示并记录原因。",
+  "version": "1.0.13",
+  "releaseNotes": "新增测试模式：实时显示自身状态与判定，违规不电击；页面显示最近惩罚原因。",
   "runtime": "host",
   "core": "game-core.js",
   "events": "v2",
@@ -103,6 +103,15 @@
       "label": "语音播报",
       "description": "执行端是否播放口令语音",
       "group": "core"
+    },
+    {
+      "key": "testMode",
+      "type": "boolean",
+      "default": false,
+      "label": "测试模式",
+      "description": "违规只提示原因、不电击、不升档，用来自测动作和校准",
+      "group": "core",
+      "required": false
     },
     {
       "key": "motionAccelStd",
@@ -374,6 +383,7 @@
         "calibSec": "Calibration time",
         "calibCountdownSec": "Calibration countdown",
         "voiceEnabled": "Voice prompts",
+        "testMode": "Test mode",
         "motionAccelStd": "Motion accel threshold",
         "motionGyroDps": "Motion gyro threshold",
         "headingTolerance": "Heading tolerance",
@@ -409,6 +419,7 @@
         "calibSec": "Stay still this long at start to capture baselines.",
         "calibCountdownSec": "Seconds to wait after tapping Start calibration before capture begins, so you can get in position.",
         "voiceEnabled": "Whether the executor side plays voice prompts.",
+        "testMode": "Violations only show the reason: no shock, no level up. Use it to test motion and calibration.",
         "motionAccelStd": "Accel magnitude std above baseline counts as moving.",
         "motionGyroDps": "Mean gyro above baseline counts as moving.",
         "headingTolerance": "Allowed heading deviation within a short window while moving forward or backward (window = max(reaction time, 2s)).",
@@ -684,6 +695,41 @@ kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25
 .calib-paused{display:flex;align-items:center;justify-content:center;gap:12px;padding:8px 12px;border:1px solid var(--line-strong);background:rgba(45,226,230,.06);font:13px var(--mono);color:var(--amber)}
 .calib-paused button{padding:6px 16px;border:1px solid var(--cyan);border-radius:2px;background:rgba(45,226,230,.12);color:var(--cyan);font:600 12px var(--mono);cursor:pointer}
 .calib-paused button:disabled{opacity:.4;cursor:not-allowed}
+.pill.pill-test{border-color:rgba(255,176,32,.55);background:rgba(255,176,32,.10)}
+.pill.pill-test strong{color:var(--amber)}
+.test-panel{display:grid;gap:8px}
+.tp-rows{display:grid}
+.tp-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0;padding:7px 0;border-top:1px solid rgba(45,226,230,.10);font:11px var(--mono);color:var(--dim)}
+.tp-row:first-child{border-top:0}
+.tp-light{flex:0 0 auto;width:8px;height:8px;border-radius:50%;background:var(--dim);box-shadow:0 0 6px currentColor;color:var(--dim)}
+.tp-light[data-tone="ok"]{background:var(--ok);color:var(--ok)}
+.tp-light[data-tone="warn"]{background:var(--amber);color:var(--amber)}
+.tp-light[data-tone="bad"]{background:var(--danger);color:var(--danger)}
+.tp-name{flex:0 0 auto;min-width:44px;letter-spacing:.08em;color:var(--dim)}
+.tp-val{flex:1 1 120px;min-width:0;color:var(--text);word-break:break-word}
+.tp-sub{flex:1 0 100%;padding-left:16px;color:var(--amber);word-break:break-word}
+.tp-bars{flex:1 0 100%;display:grid;gap:4px;padding-left:16px}
+.tp-bar{position:relative;height:8px;border:1px solid rgba(45,226,230,.16);background:rgba(45,226,230,.05)}
+.tp-bar i{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--ok)}
+.tp-bar i.over{background:var(--danger)}
+.tp-bar .tp-mark{position:absolute;top:-2px;bottom:-2px;left:50%;width:1px;background:var(--amber)}
+.tp-btn{flex:0 0 auto;padding:4px 10px;border:1px solid var(--line-strong);border-radius:2px;background:rgba(45,226,230,.05);color:var(--text);font:10px var(--mono);letter-spacing:.06em;cursor:pointer}
+.tp-btn:disabled{opacity:.4;cursor:not-allowed}
+.tp-note{margin:0;font:10px var(--mono);line-height:1.6;color:var(--dim)}
+.recent{display:grid;gap:6px}
+.lv-main{font:600 14px var(--sans);color:#ffd5dc;word-break:break-word}
+.lv-main.none{color:var(--dim);font-weight:400}
+.lv-main.test{color:var(--amber)}
+.lv-sub{min-height:14px;font:10px var(--mono);color:var(--dim);letter-spacing:.04em;word-break:break-word}
+.rr-list{list-style:none;margin:2px 0 0;padding:0;display:grid;gap:4px;max-height:170px;overflow-y:auto}
+.rr-item{display:grid;grid-template-columns:40px 32px minmax(0,1fr);gap:6px;align-items:baseline;padding:3px 6px;border-left:2px solid var(--dim);background:rgba(45,226,230,.03);font:10px var(--mono)}
+.rr-item.violation{border-left-color:var(--danger)}
+.rr-item.violation .rr-text{color:#ffd5dc}
+.rr-item.complete{border-left-color:var(--ok)}
+.rr-item.complete .rr-text{color:var(--ok)}
+.rr-time,.rr-kind{color:var(--dim)}
+.rr-text{min-width:0;color:var(--text);word-break:break-word}
+.rr-empty{font:10px var(--mono);color:var(--dim)}
 .hidden{display:none!important}
 @media(prefers-reduced-motion:reduce){
   body::after{display:none}
@@ -696,13 +742,15 @@ kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25
   .layout{display:contents}
   .stack{display:contents}
   .shell{gap:10px;padding-top:max(10px,env(safe-area-inset-top));padding-bottom:max(18px,env(safe-area-inset-bottom))}
+  .test-panel{order:0}
   .stage{order:1}
   .prompt{order:2}
   .controls{order:3;position:static;grid-template-columns:minmax(0,1fr) 104px;grid-template-areas:"pad shock" "pad utils";gap:8px;align-content:start;align-items:start}
   .level{order:4}
-  .telemetry{order:5}
-  .addon{order:6}
-  .dir{order:7}
+  .recent{order:5}
+  .telemetry{order:6}
+  .addon{order:7}
+  .dir{order:8}
   .controls > section:nth-child(1){grid-area:pad}
   .controls > section:nth-child(2){grid-area:shock}
   .controls > section:nth-child(3){grid-area:utils}
@@ -740,11 +788,54 @@ kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25
       <span class="pill" data-tone="cyan"><i class="dot"></i><span data-en="ROLE">角色</span> <strong id="modeText">-</strong></span>
       <span class="pill" data-tone="ok"><i class="dot"></i><span data-en="PHASE">阶段</span> <strong id="phaseText">-</strong></span>
       <span class="pill"><span data-en="MISSION">任务</span> <strong id="missionTime">00:00</strong></span>
+      <span class="pill pill-test hidden" id="testModePill" data-tone="warn"><i class="dot"></i><strong id="testModeText" data-en="TEST MODE">测试模式 / TEST MODE</strong></span>
     </div>
   </header>
 
   <div class="layout">
     <div class="stack">
+      <section class="panel test-panel hidden" id="testPanel" aria-label="测试面板">
+        <h3 data-en="TEST PANEL">测试面板</h3>
+        <div class="tp-rows">
+          <div class="tp-row">
+            <i class="tp-light" id="tpSensorLight" data-tone="warn"></i>
+            <span class="tp-name" data-en="Sensor">传感器</span>
+            <span class="tp-val" id="tpSensorVal">--</span>
+          </div>
+          <div class="tp-row">
+            <i class="tp-light" id="tpCalibLight" data-tone="warn"></i>
+            <span class="tp-name" data-en="Calibration">校准</span>
+            <span class="tp-val" id="tpCalibVal">--</span>
+            <button type="button" id="testRecalBtn" class="tp-btn" disabled data-en="Recalibrate">重新校准</button>
+          </div>
+          <div class="tp-row">
+            <i class="tp-light" id="tpMotionLight" data-tone="warn"></i>
+            <span class="tp-name" data-en="Motion">动作</span>
+            <span class="tp-val" id="tpMotionVal">--</span>
+            <div class="tp-bars">
+              <div class="tp-bar" title="Accel"><i id="tpAccelBar"></i><b class="tp-mark"></b></div>
+              <div class="tp-bar" title="Gyro"><i id="tpGyroBar"></i><b class="tp-mark"></b></div>
+            </div>
+          </div>
+          <div class="tp-row">
+            <i class="tp-light" id="tpPostureLight" data-tone="warn"></i>
+            <span class="tp-name" data-en="Posture">姿态</span>
+            <span class="tp-val" id="tpPostureVal">--</span>
+          </div>
+          <div class="tp-row">
+            <i class="tp-light" id="tpHeadingLight" data-tone="warn"></i>
+            <span class="tp-name" data-en="Heading">航向</span>
+            <span class="tp-val" id="tpHeadingVal">--</span>
+            <span class="tp-sub hidden" id="tpHeadingSub"></span>
+          </div>
+          <div class="tp-row">
+            <i class="tp-light" id="tpExpectLight" data-tone="ok"></i>
+            <span class="tp-name" data-en="Now">当前判定</span>
+            <span class="tp-val" id="tpExpectVal">--</span>
+          </div>
+        </div>
+        <p class="tp-note" data-en="Test mode never shocks automatically; the manual shock button still works.">测试模式不会自动电击，手动电击按钮仍可用来试电击。</p>
+      </section>
       <div class="stage">
         <section class="panel compass-panel" aria-label="航向罗盘">
           <svg id="compass" viewBox="0 0 320 320" role="img" aria-label="Heading compass">
@@ -794,6 +885,13 @@ kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25
           <span><span data-en="STREAK">连续完成</span> <b id="streakText">0</b></span>
         </div>
         <div class="segs" id="levelSegs"></div>
+      </section>
+
+      <section class="panel recent" id="recentPanel" aria-label="最近判定">
+        <h3 data-en="RECENT">最近判定</h3>
+        <div class="lv-main none" id="lastViolationMsg" data-en="No punishment yet">还没有惩罚</div>
+        <div class="lv-sub" id="lastViolationMeta"></div>
+        <ul class="rr-list" id="recentResults"></ul>
       </section>
 
       <div class="telemetry">
