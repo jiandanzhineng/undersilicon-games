@@ -548,6 +548,48 @@
     }
   }
 
+  // 连对奖励（跳蛋）的默认值和范围，和 index.html 的 manifest 参数保持一致。
+  const STREAK_VIBE_DEFAULTS = {
+    vibeStreak: 3,
+    vibeStrength: 80,
+    vibeStrengthStep: 20,
+    vibeMaxStrength: 255,
+    vibeDuration: 5,
+    vibeDurationStep: 1,
+    vibeMaxDuration: 20
+  }
+  const STREAK_VIBE_RANGES = {
+    vibeStreak: [1, 50],
+    vibeStrength: [0, 255],
+    vibeStrengthStep: [0, 255],
+    vibeMaxStrength: [0, 255],
+    vibeDuration: [1, 60],
+    vibeDurationStep: [0, 30],
+    vibeMaxDuration: [1, 120]
+  }
+
+  function normalizeStreakVibe(params) {
+    const src = params && typeof params === 'object' ? params : {}
+    const out = {}
+    Object.keys(STREAK_VIBE_DEFAULTS).forEach(key => {
+      const range = STREAK_VIBE_RANGES[key]
+      out[key] = clampInt(src[key], STREAK_VIBE_DEFAULTS[key], range[0], range[1])
+    })
+    return out
+  }
+
+  // 连对 streak 个时的奖励：未达门槛返回 null；达到门槛按起始值，之后每多连对一个
+  // 强度、时长各加一档，分别封顶。上限低于起始值时以上限为准。
+  function streakReward(params, streak) {
+    const cfg = normalizeStreakVibe(params)
+    const n = Math.floor(Number(streak))
+    if (!isFinite(n) || n < cfg.vibeStreak) return null
+    const extra = n - cfg.vibeStreak
+    const strength = Math.min(cfg.vibeMaxStrength, cfg.vibeStrength + extra * cfg.vibeStrengthStep)
+    const seconds = Math.min(cfg.vibeMaxDuration, cfg.vibeDuration + extra * cfg.vibeDurationStep)
+    return { streak: n, level: extra + 1, strength: strength, seconds: seconds }
+  }
+
   function normalizeSave(raw) {
     const out = { v: 1, words: {}, plans: {}, settings: normalizeSettings(raw && raw.settings) }
     if (!raw || typeof raw !== 'object') return out
@@ -686,6 +728,9 @@
     normalizeSettings: normalizeSettings,
     updateSettings: updateSettings,
     resolveShockSettings: resolveShockSettings,
+    STREAK_VIBE_DEFAULTS: STREAK_VIBE_DEFAULTS,
+    normalizeStreakVibe: normalizeStreakVibe,
+    streakReward: streakReward,
     dayIndex: dayIndex,
     dateKey: dateKey,
     indexToDateKey: indexToDateKey,

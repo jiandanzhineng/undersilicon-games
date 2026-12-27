@@ -8,9 +8,9 @@
 {
   "id": "vocab-game",
   "title": "背单词",
-  "description": "英/日语单词四选一中文释义，内置高考/四六级/雅思及日语 JLPT N5–N1 词书，带自动朗读和语音选择。选错、超时或点「不认识」会电击，正确选项标绿，错选项标红，单词当天排到队尾，答对一次才算过。旧词首答正确后复习间隔逐次翻倍，进度和设置走账号云同步。",
-  "howTo": "1. 连接电击设备并贴好电极贴（必需），可选配自动锁；登录账号可云同步词书学习进度。\n2. 在首页选定英语或日语词书开始学习，屏幕朗读单词并给出四个中文释义，可点选或开启离线语音说「第一个」至「第四个」作答。\n3. 选错、超时或点「不认识」会立即电击并将该词排回今日队尾；今日计划词全部答对一遍即完成并自动开锁。",
-  "version": "1.3.2",
+  "description": "英/日语单词四选一中文释义，内置高考/四六级/雅思及日语 JLPT N5–N1 词书，带自动朗读和语音选择。可选接跳蛋做连对奖励，连对越多震得越强越久。选错、超时或点「不认识」会电击，正确选项标绿，错选项标红，单词当天排到队尾，答对一次才算过。旧词首答正确后复习间隔逐次翻倍，进度和设置走账号云同步。",
+  "howTo": "1. 连接电击设备并贴好电极贴（必需），可选配自动锁和跳蛋（连对奖励）；登录账号可云同步词书学习进度。\n2. 在首页选定英语或日语词书开始学习，屏幕朗读单词并给出四个中文释义，可点选或开启离线语音说「第一个」至「第四个」作答。\n3. 选错、超时或点「不认识」会立即电击并将该词排回今日队尾；今日计划词全部答对一遍即完成并自动开锁。",
+  "version": "1.4.0",
   "permissions": ["microphone"],
   "devices": [
     {
@@ -23,6 +23,12 @@
       "id": "lock",
       "label": "自动锁",
       "capabilities": ["lock"],
+      "required": false
+    },
+    {
+      "id": "vibrator",
+      "label": "跳蛋",
+      "capabilities": ["strength"],
       "required": false
     }
   ],
@@ -56,6 +62,99 @@
       "device": "shock"
     },
     {
+      "key": "vibeStreak",
+      "type": "number",
+      "default": 3,
+      "min": 1,
+      "max": 50,
+      "step": 1,
+      "unit": "个",
+      "label": "连对几个开始奖励",
+      "description": "连续答对达到这个数时开始震动；选错、超时或点「不认识」清零",
+      "group": "reward",
+      "device": "vibrator"
+    },
+    {
+      "key": "vibeStrength",
+      "type": "number",
+      "default": 80,
+      "min": 0,
+      "max": 255,
+      "step": 1,
+      "unit": "0-255",
+      "label": "起始强度",
+      "description": "刚达到连对数时的震动强度",
+      "group": "reward",
+      "device": "vibrator",
+      "test": { "kind": "hold", "device": "vibrator" }
+    },
+    {
+      "key": "vibeStrengthStep",
+      "type": "number",
+      "default": 20,
+      "min": 0,
+      "max": 255,
+      "step": 1,
+      "unit": "0-255",
+      "label": "每多连对一个，强度增加",
+      "description": "之后每多答对一个，强度加这么多",
+      "group": "reward",
+      "device": "vibrator"
+    },
+    {
+      "key": "vibeMaxStrength",
+      "type": "number",
+      "default": 255,
+      "min": 0,
+      "max": 255,
+      "step": 1,
+      "unit": "0-255",
+      "label": "最高强度",
+      "description": "强度加到这里就不再增加",
+      "group": "reward",
+      "device": "vibrator",
+      "test": { "kind": "hold", "device": "vibrator" }
+    },
+    {
+      "key": "vibeDuration",
+      "type": "number",
+      "default": 5,
+      "min": 1,
+      "max": 60,
+      "step": 1,
+      "unit": "秒",
+      "label": "起始时长",
+      "description": "刚达到连对数时震动多久；震动中又答对会按新的时长重新计时",
+      "group": "reward",
+      "device": "vibrator"
+    },
+    {
+      "key": "vibeDurationStep",
+      "type": "number",
+      "default": 1,
+      "min": 0,
+      "max": 30,
+      "step": 1,
+      "unit": "秒",
+      "label": "每多连对一个，时长增加",
+      "description": "之后每多答对一个，震动时长加这么多",
+      "group": "reward",
+      "device": "vibrator"
+    },
+    {
+      "key": "vibeMaxDuration",
+      "type": "number",
+      "default": 20,
+      "min": 1,
+      "max": 120,
+      "step": 1,
+      "unit": "秒",
+      "label": "最长时长",
+      "description": "时长加到这里就不再增加",
+      "group": "reward",
+      "device": "vibrator"
+    },
+    {
       "key": "totalTime",
       "type": "number",
       "default": 60,
@@ -79,30 +178,50 @@
   "i18n": {
     "en": {
       "title": "Vocabulary",
-      "description": "Pick the Chinese meaning of an English or Japanese word (Gaokao/CET-4/CET-6/IELTS and JLPT N5–N1) from four options, with automatic pronunciation and optional voice selection. A wrong answer, timeout or “Don't know” shocks you. The correct option turns green and a wrong selection turns red; the word goes to the end of today's queue and must be answered correctly once. Correct first answers double the review interval; progress and settings sync to your account.",
-      "howTo": "1. Connect the required shock device and apply its electrode pads. An auto lock is optional. Sign in to sync your word-bank progress.\n2. Choose an English or Japanese word bank on the home screen. The game reads each word aloud and offers four Chinese meanings. Tap an answer or turn on offline voice mode and say ‘first’ through ‘fourth.’\n3. A wrong answer, timeout, or ‘I don't know’ triggers a shock and sends the word to the end of today's queue. Answer each word in today's plan correctly once to finish and unlock automatically.",
+      "description": "Pick the Chinese meaning of an English or Japanese word (Gaokao/CET-4/CET-6/IELTS and JLPT N5–N1) from four options, with automatic pronunciation and optional voice selection. An optional vibrator rewards answer streaks, stronger and longer as the streak grows. A wrong answer, timeout or “Don't know” shocks you. The correct option turns green and a wrong selection turns red; the word goes to the end of today's queue and must be answered correctly once. Correct first answers double the review interval; progress and settings sync to your account.",
+      "howTo": "1. Connect the required shock device and apply its electrode pads. An auto lock and a vibrator (streak rewards) are optional. Sign in to sync your word-bank progress.\n2. Choose an English or Japanese word bank on the home screen. The game reads each word aloud and offers four Chinese meanings. Tap an answer or turn on offline voice mode and say ‘first’ through ‘fourth.’\n3. A wrong answer, timeout, or ‘I don't know’ triggers a shock and sends the word to the end of today's queue. Answer each word in today's plan correctly once to finish and unlock automatically.",
       "devices": {
         "shock": "Shock device",
-        "lock": "Auto lock"
+        "lock": "Auto lock",
+        "vibrator": "Vibrator"
       },
       "params": {
         "shockVoltage": "Shock intensity",
         "shockDuration": "Shock duration",
         "totalTime": "Total time limit (0 = none)",
-        "autoStart": "Enter today's study automatically"
+        "autoStart": "Enter today's study automatically",
+        "vibeStreak": "Streak to start rewards",
+        "vibeStrength": "Starting intensity",
+        "vibeStrengthStep": "Intensity added per extra correct answer",
+        "vibeMaxStrength": "Maximum intensity",
+        "vibeDuration": "Starting duration",
+        "vibeDurationStep": "Duration added per extra correct answer",
+        "vibeMaxDuration": "Maximum duration"
       },
       "paramDescriptions": {
         "shockVoltage": "Voltage of each shock. Set with care; use at your own risk. The in-game Settings page can change it too; the last change wins.",
         "shockDuration": "How long one shock lasts. The in-game Settings page can change it too; the last change wins.",
         "totalTime": "Timed from the first question; the game ends and unlocks at the limit. Progress is saved.",
-        "autoStart": "When you have studied before, opening the game goes straight to study. If today's plan is complete, you are signed out or sync failed, it stays on the home page."
+        "autoStart": "When you have studied before, opening the game goes straight to study. If today's plan is complete, you are signed out or sync failed, it stays on the home page.",
+        "vibeStreak": "Vibration starts once this many answers in a row are correct. A wrong answer, timeout or “Don't know” resets the streak.",
+        "vibeStrength": "Vibration intensity when the streak first reaches the threshold.",
+        "vibeStrengthStep": "Each further correct answer raises the intensity by this much.",
+        "vibeMaxStrength": "The intensity stops rising here.",
+        "vibeDuration": "How long the first reward vibrates. Another correct answer during a vibration restarts the timer with the new duration.",
+        "vibeDurationStep": "Each further correct answer lengthens the vibration by this much.",
+        "vibeMaxDuration": "The duration stops rising here."
       },
       "paramUnits": {
         "totalTime": "min",
-        "shockDuration": "s"
+        "shockDuration": "s",
+        "vibeStreak": "",
+        "vibeDuration": "s",
+        "vibeDurationStep": "s",
+        "vibeMaxDuration": "s"
       }
     }
-  }
+  },
+  "releaseNotes": "新增连对奖励：可选接跳蛋，连对达到设定个数开始震动，之后每多连对一个，强度和时长逐级增加；选错、超时或点「不认识」清零并立即停止。"
 }
 </script>
 <script src="/bridge-api/device-api-bridge.js"></script>
@@ -253,6 +372,7 @@
   .vg-bank { font-size: 15px; font-weight: 700; color: #f9fafb; margin-right: 2px; }
   .vg-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 999px; background: var(--panel); white-space: nowrap; }
   .vg-chip b { color: #f3f4f6; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .vg-chip.hot b { color: var(--amber); }
   .vg-status .vg-dot { margin-left: auto; }
   .vg-qbar { height: 4px; border-radius: 999px; background: var(--panel); overflow: hidden; margin-bottom: 14px; }
   .vg-qbar > i { display: block; height: 100%; width: 100%; background: linear-gradient(90deg,#22c55e,#4ade80); transition: width .12s linear, background .2s ease; }
@@ -447,6 +567,7 @@
         <span class="vg-chip"><span data-en="New">新词</span> <b id="vg-new">0/0</b></span>
         <span class="vg-chip"><span data-en="Review">复习</span> <b id="vg-review">0/0</b></span>
         <span class="vg-chip"><span data-en="Left">剩余</span> <b id="vg-left">0</b></span>
+        <span class="vg-chip" id="vg-streak-chip"><span data-en="Streak">连对</span> <b id="vg-streak">0</b></span>
         <span class="vg-chip"><span class="vg-time-label" data-en="Total left">总时间</span> <b id="vg-total">—</b></span>
         </div>
       </header>

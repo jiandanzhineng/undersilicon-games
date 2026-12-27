@@ -229,6 +229,11 @@
       this.answerTimer = null
       this.shockTimer = null
       this.shockGen = 0
+      this.streak = 0
+      this.vibeParams = VC.normalizeStreakVibe(null)
+      this.vibeTimer = null
+      this.vibeGen = 0
+      this.vibeActive = false
       this.speechGen = 0
       this.speechTimer = null
       this.toastTimer = null
@@ -251,6 +256,7 @@
         this.config.totalTime = clamp(next.totalTime, 0, 600)
       }
       if (Object.prototype.hasOwnProperty.call(next, 'autoStart')) this.autoStart = next.autoStart === true
+      this.vibeParams = VC.normalizeStreakVibe(next)
       this._applyShockSettings()
       this.voiceMode = String(this.config.inputMode) === 'voice'
     }
@@ -394,6 +400,7 @@
       this.stopSpeaking()
       this._log('未捕获错误，正在停止并请求解锁: ' + reason, 'error')
       this.stopShock()
+      this.stopVibe()
       this.setLock(true)
     }
     async prepare() {
@@ -702,6 +709,7 @@
       this._log('启动失败: ' + ((error && error.message) || error), 'error')
       this._stopTick()
       this.stopShock()
+      this.stopVibe()
       this._stopVoice()
       this.setLock(true)
       this._maybeUpload(true)
@@ -746,6 +754,7 @@
       if (!wasComplete || !this.session.startedAt) {
         this.session = { answers: 0, startedAt: now }
       }
+      this.streak = 0
       this.state.view = 'playing'
       this.state.paused = false
       this.state.pausedAt = 0
@@ -956,6 +965,8 @@
       this.plan.u = now
       this._markDirtyAnswered()
       this._highlight(this.state.correctIndex, 0)
+      this.streak += 1
+      this._rewardStreak()
       this._renderStatus()
       const seq = this.state.questionSeq
       this.answerTimer = this.timers.setTimeout(() => this._afterCorrect(seq), 600)
@@ -997,6 +1008,9 @@
       this.session.answers += 1
       this.plan.u = now
       this._markDirtyAnswered()
+      // 选错、超时、不认识都算断连：连对清零，奖励震动立即停。
+      this.streak = 0
+      this.stopVibe()
       this._highlight(this.state.correctIndex, this.state.selected)
       this._renderAnswer()
       this._renderStatus()
@@ -1104,6 +1118,7 @@
       this.state.paused = false
       this._stopTick()
       this.stopShock()
+      this.stopVibe()
       this._stopVoice()
       this.setLock(true)
       const key = VC.dateKey(now)
@@ -1128,6 +1143,7 @@
       this.state.pausedAt = this.now()
       this.stopSpeaking()
       this.stopShock()
+      this.stopVibe()
       if (this.voiceOk) this.voice.ignoreUntil(this.state.pausedAt + 200)
       this._log('页面不可见，暂停倒计时并关闭电击', 'warning')
     }
@@ -1266,6 +1282,57 @@
       if (!indicator) return
       indicator.hidden = !active
       if (typeof indicator.setAttribute === 'function') indicator.setAttribute('aria-label', t('电击中'))
+    }
+
+    _vibeDevice() {
+      if (!this.deviceApi || typeof this.deviceApi.device !== 'function') return null
+      try {
+        const dev = this.deviceApi.device('vibrator')
+        if (!dev) return null
+        if (typeof dev.isMapped === 'function' && !dev.isMapped()) return null
+        return dev
+      } catch (_) {
+        return null
+      }
+    }
+
+    _setVibe(value) {
+      const dev = this._vibeDevice()
+      if (!dev) return false
+      try {
+        const result = dev.invoke('strength', 'set', { value: Math.round(value) })
+        if (result && typeof result.catch === 'function') {
+          result.catch(error => this._log('跳蛋控制失败: ' + ((error && error.message) || error), 'warning'))
+        }
+      } catch (error) {
+        this._log('跳蛋控制失败: ' + ((error && error.message) || error), 'warning')
+        return false
+      }
+      return true
+    }
+
+    // 连对达到门槛就震一次；之后每多连对一个，用更高的强度、更长的时长重新计时。
+    _rewardStreak() {
+      const reward = VC.streakReward(this.vibeParams, this.streak)
+      if (!reward || !this._vibeDevice()) return false
+      const gen = ++this.vibeGen
+      if (this.vibeTimer) this.timers.clearTimeout(this.vibeTimer)
+      this.vibeTimer = this.timers.setTimeout(() => this.stopVibe(gen), Math.round(reward.seconds * 1000))
+      this.vibeActive = true
+      this._log('连对 ' + reward.streak + ' 个奖励：强度 ' + reward.strength + ' / ' + reward.seconds + '秒', 'info')
+      this._setVibe(reward.strength)
+      return reward
+    }
+
+    stopVibe(gen) {
+      if (gen != null && Number(gen) !== this.vibeGen) return false
+      if (this.vibeTimer) {
+        this.timers.clearTimeout(this.vibeTimer)
+        this.vibeTimer = null
+      }
+      this.vibeGen += 1
+      this.vibeActive = false
+      return this._setVibe(0)
     }
 
     _lockDevice() {
@@ -1482,6 +1549,7 @@
       this.pageExitHandled = true
       this.stopSpeaking()
       this.stopShock()
+      this.stopVibe()
       this.setLock(true)
       if (this.plan) {
         this.plan.u = this.now()
@@ -1886,6 +1954,9 @@
       this._setText('vg-new', stats.newDone + '/' + stats.newTotal)
       this._setText('vg-review', stats.reviewDone + '/' + stats.reviewTotal)
       this._setText('vg-left', String(stats.remaining))
+      this._setText('vg-streak', String(this.streak || 0))
+      const streakChip = this._byId('vg-streak-chip')
+      if (streakChip && streakChip.classList) streakChip.classList.toggle('hot', !!VC.streakReward(this.vibeParams, this.streak))
       this._renderTimeLeft(this.now())
       this._setSync(this.syncState)
     }
@@ -2003,6 +2074,7 @@
       }
       this._stopTick()
       this.stopShock()
+      this.stopVibe()
       this._stopVoice()
       // 中途返回首页不算失败：进度保留，已上锁的保持上锁（不在这里 setOpen(true)）。
       this.state.view = 'home'
