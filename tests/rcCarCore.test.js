@@ -3822,39 +3822,16 @@ describe('v1.0.12 页面：校准浮层、复用上次校准与按键提示', ()
 });
 
 describe('v1.0.13 测试模式与最近判定', () => {
-  test('testMode 违规：照常计违规、标 violating、发 violation prompt，但不出电击、不升档、不加 shocks，日志标 test', () => {
+  test('纯预测模式忽略遥控和手动电击，自由动作不计违规', () => {
     const core = calibrated({ testMode: true });
     expect(core.snapshot().testMode).toBe(true);
-    const pressed = core.action('press', { cmd: 'forward' }, 3500);
-    const runs = stepLoop(core, 3550, 6600, () => still(), { refill: { cmd: 'forward', nextAt: 3900 } });
+    expect(core.action('press', { cmd: 'forward' }, 3500).snapshot.command).toBeNull();
+    expect(core.action('shock', {}, 3510).effects).toEqual([]);
+    const runs = stepLoop(core, 3550, 6600, (t) => crawling(t));
     expect(effectsOf(runs, 'device.shock')).toEqual([]);
-    expect(promptsOf(runs, pressed.snapshot.prompt.seq).map((row) => row.key)).toEqual(['violation']);
-    const snap = core.snapshot();
-    expect(snap.level).toBe(1);
-    expect(snap.stats.violations).toBe(1);
-    expect(snap.stats.violatedCommands).toBe(1);
-    expect(snap.stats.shocks).toBe(0);
-    expect(snap.command).toMatchObject({ cmd: 'forward', status: 'violating' });
-    expect(snap.lastViolation).toMatchObject({
-      reason: 'no-start', cmd: 'forward', level: 1, voltage: 10, durationMs: 1000, test: true,
-    });
-    expect(snap.lastViolation.atMs).toBeGreaterThanOrEqual(6500);
-    expect(snap.lastViolation.label).toBe('未起步');
-    expect(snap.lastViolation.want).toBe('前进');
-    expect(snap.lastViolation.actual).toBe('没动');
-    expect(snap.lastViolation.message).toBe('要求前进，实际没动');
-    expect(snap.lastViolation.detail).toContain('m/s²');
-    expect(snap.recentResults[0]).toMatchObject({
-      reason: 'no-start', want: '前进', actual: '没动', message: '要求前进，实际没动',
-    });
-    expect(snap.recentResults[0].detail).toContain('m/s²');
-    const testLog = runs.flatMap((r) => r.result.logs).find((l) => l.detail && l.detail.event === 'violation');
-    expect(testLog.message).toBe(`测试模式：不服从（${snap.lastViolation.message}），本应电击 10V，未执行`);
-    expect(testLog.detail.test).toBe(true);
-    // 手动电击在测试模式照常可用
-    const manual = core.action('shock', {}, 6700);
-    expect(effectsOf([{ ts: 6700, result: manual }], 'device.shock')).toHaveLength(1);
-    expect(core.snapshot().stats.manualShocks).toBe(1);
+    expect(core.snapshot().judge.activity).toMatchObject({ key: 'crawling', turn: null });
+    expect(core.snapshot().stats).toMatchObject({ violations: 0, shocks: 0, manualShocks: 0 });
+    expect(core.snapshot().recentResults).toEqual([]);
   });
 
   test('正常模式 lastViolation 字段齐全且有电压，并升档电击', () => {
@@ -3930,7 +3907,7 @@ describe('v1.0.13 测试模式与最近判定', () => {
     expect(core.snapshot().lastViolation).toBeNull();
   });
 
-  test('合并违规：lastViolation 更新为最新一条并带 merged:true，电压用本 tick 那次；测试模式同样合并但不电', () => {
+  test('合并违规：lastViolation 更新为最新一条并带 merged:true，电压用本 tick 那次；测试模式不进行判罚', () => {
     const build = (testMode) => {
       const core = calibrated(
         { addonMode: 1, pelvicDelta: 3, pelvicGraceSec: 0.5, pelvicOnlyMoving: true, reactionSec: 3, testMode },
@@ -3952,13 +3929,9 @@ describe('v1.0.13 测试模式与最近判定', () => {
     expect(normal.core.snapshot().lastViolation.label).toBe('姿态失守');
     const test = build(true);
     expect(test.merged.effects.filter((e) => e.type === 'device.shock')).toHaveLength(0);
-    expect(test.core.snapshot().stats.violations).toBe(2);
+    expect(test.core.snapshot().stats.violations).toBe(0);
     expect(test.core.snapshot().stats.shocks).toBe(0);
-    expect(test.core.snapshot().lastViolation).toMatchObject({
-      reason: 'posture-broken', merged: true, voltage: 10, level: 1, test: true,
-    });
-    expect(test.merged.logs.filter((l) => l.detail && l.detail.event === 'violation')
-      .every((l) => l.message.includes('测试模式：不服从') && l.detail.test === true)).toBe(true);
+    expect(test.core.snapshot().lastViolation).toBeNull();
   });
 
   test('judge 快照：未开局/无 IMU 不抛错；校准、待命、前进、转向、起趴、停止各期望与字段齐全', () => {
@@ -4030,7 +4003,7 @@ describe('v1.0.13 测试模式与最近判定', () => {
     expect(snap.judge.expectDeadlineMs).toBe(9600 + 4000);
   });
 
-  test('setParams 中途开关 testMode 立即生效：违规先电击、开启后不电击、关闭后恢复电击', () => {
+  test('setParams 中途开关 testMode 立即生效：普通模式判罚、测试模式暂停判罚、关闭后恢复', () => {
     const core = calibrated();
     core.action('press', { cmd: 'right' }, 3500);
     core.action('release', { cmd: 'right' }, 3600);
@@ -4045,15 +4018,19 @@ describe('v1.0.13 测试模式与最近判定', () => {
     core.action('release', { cmd: 'right' }, 6800);
     const second = stepLoop(core, 6850, 9900, () => still());
     expect(effectsOf(second, 'device.shock')).toEqual([]);
-    expect(core.snapshot().stats.violations).toBe(2);
+    expect(core.snapshot().stats.violations).toBe(1);
+    expect(core.snapshot().command).toBeNull();
     expect(core.snapshot().level).toBe(2);
     expect(core.snapshot().stats.shocks).toBe(1);
-    expect(core.snapshot().lastViolation).toMatchObject({ test: true, voltage: 15, level: 2 });
 
+    // 退出纯预测先重新校准，校准完成后才恢复判罚
     expect(core.setParams({ testMode: false }).ok).toBe(true);
-    core.action('press', { cmd: 'right' }, 9950);
-    core.action('release', { cmd: 'right' }, 10000);
-    const third = stepLoop(core, 10050, 13100, () => still());
+    expect(core.snapshot().phase).toBe('CALIBRATING');
+    stepLoop(core, 9950, 12950, () => still());
+    expect(core.snapshot().phase).toBe('STOPPED');
+    core.action('press', { cmd: 'right' }, 13000);
+    core.action('release', { cmd: 'right' }, 13050);
+    const third = stepLoop(core, 13100, 16150, () => still());
     expect(effectsOf(third, 'device.shock')).toHaveLength(1);
     expect(effectsOf(third, 'device.shock')[0].voltage).toBe(15);
     expect(core.snapshot().level).toBe(3);
@@ -4146,6 +4123,7 @@ describe('v1.0.13 页面：测试面板与最近判定', () => {
     app.push({}, baseSnap);
     expect(app.el('#testPanel').classList.contains('hidden')).toBe(true);
     expect(app.el('#testModePill').classList.contains('hidden')).toBe(true);
+    expect(app.el('#driveControls').classList.contains('hidden')).toBe(false);
     expect(app.el('#lastViolationMsg').textContent).toBe('还没有惩罚');
     expect(app.el('#recentResults').innerHTML).toContain('暂无判定记录');
 
@@ -4187,7 +4165,7 @@ describe('v1.0.13 页面：测试面板与最近判定', () => {
     expect(app.el('#toast').classList.contains('show')).toBe(false);
   });
 
-  test('测试模式：显示 pill 与测试面板、当前判定与剩余秒数、测试违规 banner，重新校准按钮可用', () => {
+  test('测试模式：显示 pill 与测试面板、纯预测状态与详细数据、测试违规 banner，隐藏遥控并保留重新校准', () => {
     const app = mount();
     const judge = {
       motion: { moving: true, accelStd: 1.8, accelLimit: 0.15, gyroMean: 31.8, gyroLimit: 20.2 },
@@ -4209,12 +4187,12 @@ describe('v1.0.13 页面：测试面板与最近判定', () => {
     });
     expect(app.el('#testPanel').classList.contains('hidden')).toBe(false);
     expect(app.el('#testModePill').classList.contains('hidden')).toBe(false);
+    expect(app.el('#driveControls').classList.contains('hidden')).toBe(true);
     expect(app.el('#tpSensorVal').textContent).toBe('在线');
     expect(app.el('#tpSensorDetail').textContent).toBe('数据间隔 40 ms · 磁精度 3/3');
-    expect(app.el('#tpActivityVal').textContent).toBe('趴着在爬');
-    expect(app.el('#tpRequireVal').textContent).toBe('前进（剩 3.0 秒）');
-    expect(app.el('#tpVerdictBadge').textContent).toBe('✓ 符合');
-    expect(app.el('#tpVerdictBadge').getAttribute('data-tone')).toBe('ok');
+    expect(app.el('#tpActivityVal').textContent).toBe('前进或后退');
+    expect(app.el('#tpActivityLight').getAttribute('data-tone')).toBe('ok');
+    expect(app.el('#tpState').getAttribute('data-tone')).toBe('ok');
     expect(app.el('#tpSensorLight').getAttribute('data-tone')).toBe('ok');
     expect(app.el('#tpCalibVal').textContent).toBe('已校准');
     expect(app.el('#tpMotionVal').textContent).toContain('在动');
@@ -4223,13 +4201,11 @@ describe('v1.0.13 页面：测试面板与最近判定', () => {
     expect(app.el('#tpPostureVal').textContent).toContain('趴姿');
     expect(app.el('#tpPostureVal').textContent).toContain('2.0°');
     expect(app.el('#tpHeadingVal').textContent).toBe('偏差 -4.5° / 容差 35.0° · 置信度高');
-    expect(app.el('#tpExpectVal').textContent).toBe('前进中：要一直在动，朝向偏差不超过 35° · 剩余 3 秒');
-    expect(app.el('#tpExpectLight').getAttribute('data-tone')).toBe('ok');
     expect(app.el('#testRecalBtn').disabled).toBe(false);
     app.el('#testRecalBtn').click();
     expect(app.sent[app.sent.length - 1]).toEqual({ action: 'recalibrate', payload: {} });
 
-    // 低置信度显示原因；测试模式违规 banner 区分文字；停止期望
+    // 低置信度显示原因；测试模式违规 banner 区分文字；状态灯只看 activity 不看 verdict
     app.push({}, {
       ...baseSnap,
       testMode: true,
@@ -4255,10 +4231,9 @@ describe('v1.0.13 页面：测试面板与最近判定', () => {
     expect(app.el('#tpHeadingLight').getAttribute('data-tone')).toBe('warn');
     expect(app.el('#tpHeadingSub').textContent).toContain('磁场受干扰或未校准');
     expect(app.el('#tpHeadingSub').classList.contains('hidden')).toBe(false);
-    expect(app.el('#tpExpectVal').textContent).toContain('已停下：缓冲结束后要保持静止');
     expect(app.el('#tpActivityVal').textContent).toBe('趴着不动');
-    expect(app.el('#tpRequireVal').textContent).toBe('停下别动');
-    expect(app.el('#tpVerdictBadge').textContent).toBe('✓ 符合');
+    expect(app.el('#tpActivityLight').getAttribute('data-tone')).toBe('ok');
+    expect(app.el('#tpState').getAttribute('data-tone')).toBe('ok');
     expect(app.el('#promptText').textContent).toBe('违规（测试，未电击） · 要求停下别动，实际还在动');
     expect(app.el('#lastViolationMeta').textContent).toBe('0 秒前 · 未停止 · 测试模式 未电击');
   });
@@ -4823,41 +4798,40 @@ describe('v1.0.14 页面：测试面板重排', () => {
     stats: { shocks: 0, violations: 0 }, recentResults: [], lastViolation: null,
   };
 
-  test('HTML 结构：状态/要求在顶部，细数据默认折叠在 details 里，原 id 与重新校准按钮保留，英文词条齐全', () => {
+  test('HTML 结构：纯预测状态在顶部，细数据默认折叠，移除要求/结论/当前判定，控件容器 id=driveControls，英文词条齐全', () => {
     const topIdx = html.indexOf('id="tpActivityVal"');
-    const reqIdx = html.indexOf('id="tpRequireVal"');
     const detailsIdx = html.indexOf('<details class="tp-details">');
     const motionIdx = html.indexOf('id="tpMotionVal"');
     expect(topIdx).toBeGreaterThan(0);
-    expect(reqIdx).toBeGreaterThan(topIdx);
-    expect(detailsIdx).toBeGreaterThan(reqIdx);
+    expect(detailsIdx).toBeGreaterThan(topIdx);
     expect(motionIdx).toBeGreaterThan(detailsIdx);
     expect(html).not.toContain('<details class="tp-details" open');
-    expect(html).toContain('id="tpVerdictBadge"');
-    expect(html).toContain('id="tpVerdictHint"');
+    for (const id of ['tpRequireVal', 'tpVerdictBadge', 'tpVerdictHint', 'tpExpectVal']) {
+      expect(html).not.toContain(`id="${id}"`);
+    }
     expect(html).toContain('id="testRecalBtn"');
     expect(html).toContain('id="tpSensorDetail"');
+    const controlsIdx = html.indexOf('id="driveControls"');
+    expect(controlsIdx).toBeGreaterThan(0);
+    expect(html.indexOf('id="dpad"')).toBeGreaterThan(controlsIdx);
+    expect(html.indexOf('id="posturePad"')).toBeGreaterThan(controlsIdx);
     const registered = [];
     vm.runInNewContext(fs.readFileSync(path.join(CORE_DIR, 'i18n.js'), 'utf8'), {
       GameI18n: { register: (dict) => registered.push(dict) },
     });
     expect(registered[0].en).toMatchObject({
       '趴着不动': 'Prone, still',
-      '趴着在爬': 'Prone, crawling',
       '趴着在左转': 'Prone, turning left',
       '趴着在右转': 'Prone, turning right',
       '正在起身或趴下': 'Getting up or getting down',
       '传感器没数据': 'No sensor data',
-      '✓ 符合': '✓ Matches',
-      '✗ 不符合': "✗ Doesn't match",
-      '… 进行中': '… In progress',
-      '前进（剩 {n} 秒）': 'Forward ({n}s left)',
-      '左转 {deg}°': 'Turn left {deg}°',
-      '方向信号弱，暂不判定': 'Weak heading signal: not judged for now',
+      '站着': 'Standing',
     });
+    expect(typeof registered[0].en['前进或后退']).toBe('string');
+    expect(registered[0].en['前进或后退'].trim().length).toBeGreaterThan(0);
   });
 
-  test('顶部三行：你现在 / 游戏要求 + 结论徽章 / 传感器+校准；ok、bad、wait 与提示', () => {
+  test('状态卡：activity 文案与 tone 只按预测状态着色，状态卡同 tone；传感器与校准保留', () => {
     const app = mount();
     const baseJudge = {
       motion: { moving: false, accelStd: 0.02, accelLimit: 0.15, gyroMean: 0.2, gyroLimit: 20.2 },
@@ -4870,26 +4844,22 @@ describe('v1.0.14 页面：测试面板重排', () => {
       command: { cmd: 'forward', held: true, sinceMs: 3000, deadlineMs: 8000, progressDeg: 0, targetDeg: 0, status: 'pending' },
       judge: { ...baseJudge, activity: { key: 'crawling', turn: null, moving: true }, verdict: 'ok' },
     });
-    expect(app.el('#tpActivityVal').textContent).toBe('趴着在爬');
+    expect(app.el('#tpActivityVal').textContent).toBe('前进或后退');
     expect(app.el('#tpActivityLight').getAttribute('data-tone')).toBe('ok');
-    expect(app.el('#tpRequireVal').textContent).toBe('前进（剩 3.0 秒）');
-    expect(app.el('#tpVerdictBadge').textContent).toBe('✓ 符合');
-    expect(app.el('#tpVerdictBadge').getAttribute('data-tone')).toBe('ok');
-    expect(app.el('#tpVerdictHint').classList.contains('hidden')).toBe(true);
+    expect(app.el('#tpState').getAttribute('data-tone')).toBe('ok');
     expect(app.el('#tpSensorVal').textContent).toBe('在线');
     expect(app.el('#tpCalibVal').textContent).toBe('已校准');
     expect(app.el('#tpSensorDetail').textContent).toBe('数据间隔 40 ms · 磁精度 3/3');
 
+    // 即使 verdict 为 bad，状态灯与状态卡仍按 activity（still）显示 ok
     app.push({}, {
       ...baseSnap, testMode: true, phase: 'MOVING', magAccuracy: 3,
       command: { cmd: 'forward', held: true, sinceMs: 3000, deadlineMs: 8000, progressDeg: 0, targetDeg: 0, status: 'pending' },
       judge: { ...baseJudge, activity: { key: 'still', turn: null, moving: false }, verdict: 'bad' },
     });
     expect(app.el('#tpActivityVal').textContent).toBe('趴着不动');
-    expect(app.el('#tpVerdictBadge').textContent).toBe('✗ 不符合');
-    expect(app.el('#tpVerdictBadge').getAttribute('data-tone')).toBe('bad');
-    expect(app.el('#tpVerdictHint').textContent).toBe('要动起来');
-    expect(app.el('#tpVerdictHint').classList.contains('hidden')).toBe(false);
+    expect(app.el('#tpActivityLight').getAttribute('data-tone')).toBe('ok');
+    expect(app.el('#tpState').getAttribute('data-tone')).toBe('ok');
 
     app.push({}, {
       ...baseSnap, testMode: true, phase: 'TURNING', magAccuracy: 3,
@@ -4897,15 +4867,16 @@ describe('v1.0.14 页面：测试面板重排', () => {
       judge: { ...baseJudge, expect: 'turn', activity: { key: 'turning', turn: 'left', moving: false }, verdict: 'ok' },
     });
     expect(app.el('#tpActivityVal').textContent).toBe('趴着在左转');
-    expect(app.el('#tpRequireVal').textContent).toBe('左转 20°');
-    expect(app.el('#tpVerdictBadge').textContent).toBe('✓ 符合');
+    expect(app.el('#tpActivityLight').getAttribute('data-tone')).toBe('ok');
+    expect(app.el('#tpState').getAttribute('data-tone')).toBe('ok');
     app.push({}, {
       ...baseSnap, testMode: true, phase: 'TURNING', magAccuracy: 3,
       command: { cmd: 'right', held: true, sinceMs: 3000, deadlineMs: 8000, progressDeg: 0, targetDeg: 20, status: 'pending' },
-      judge: { ...baseJudge, expect: 'turn', activity: { key: 'turning', turn: 'left', moving: false }, verdict: 'bad' },
+      judge: { ...baseJudge, expect: 'turn', activity: { key: 'turning', turn: 'right', moving: false }, verdict: 'bad' },
     });
-    expect(app.el('#tpRequireVal').textContent).toBe('右转 20°');
-    expect(app.el('#tpVerdictHint').textContent).toBe('要往右转');
+    expect(app.el('#tpActivityVal').textContent).toBe('趴着在右转');
+    expect(app.el('#tpActivityLight').getAttribute('data-tone')).toBe('ok');
+    expect(app.el('#tpState').getAttribute('data-tone')).toBe('ok');
 
     app.push({}, {
       ...baseSnap, testMode: true, phase: 'POSTURE', magAccuracy: 3,
@@ -4914,13 +4885,10 @@ describe('v1.0.14 页面：测试面板重排', () => {
     });
     expect(app.el('#tpActivityVal').textContent).toBe('正在起身或趴下');
     expect(app.el('#tpActivityLight').getAttribute('data-tone')).toBe('warn');
-    expect(app.el('#tpRequireVal').textContent).toBe('立起来');
-    expect(app.el('#tpVerdictBadge').textContent).toBe('… 进行中');
-    expect(app.el('#tpVerdictBadge').getAttribute('data-tone')).toBe('warn');
-    expect(app.el('#tpVerdictHint').classList.contains('hidden')).toBe(true);
+    expect(app.el('#tpState').getAttribute('data-tone')).toBe('warn');
   });
 
-  test('offline / calibrate / stop / prone：状态点、要求与提示文案', () => {
+  test('offline / calibrate / stop / prone：activity 文案与 tone（offline bad、calibrating warn、其余 ok），状态卡同 tone', () => {
     const app = mount();
     const baseJudge = {
       motion: { moving: false, accelStd: 0.02, accelLimit: 0.15, gyroMean: 0.2, gyroLimit: 20.2 },
@@ -4932,10 +4900,7 @@ describe('v1.0.14 页面：测试面板重排', () => {
     app.push({}, { ...baseSnap, testMode: true, sensorOnline: false, judge: baseJudge });
     expect(app.el('#tpActivityVal').textContent).toBe('传感器没数据');
     expect(app.el('#tpActivityLight').getAttribute('data-tone')).toBe('bad');
-    expect(app.el('#tpRequireVal').textContent).toBe('保持静止');
-    expect(app.el('#tpVerdictBadge').textContent).toBe('--');
-    expect(app.el('#tpVerdictBadge').getAttribute('data-tone')).toBe('dim');
-    expect(app.el('#tpVerdictHint').classList.contains('hidden')).toBe(true);
+    expect(app.el('#tpState').getAttribute('data-tone')).toBe('bad');
 
     app.push({}, {
       ...baseSnap, testMode: true, phase: 'CALIBRATING',
@@ -4946,9 +4911,7 @@ describe('v1.0.14 页面：测试面板重排', () => {
     });
     expect(app.el('#tpActivityVal').textContent).toBe('校准中');
     expect(app.el('#tpActivityLight').getAttribute('data-tone')).toBe('warn');
-    expect(app.el('#tpRequireVal').textContent).toBe('校准时别动');
-    expect(app.el('#tpVerdictBadge').textContent).toBe('✗ 不符合');
-    expect(app.el('#tpVerdictHint').textContent).toBe('要停下');
+    expect(app.el('#tpState').getAttribute('data-tone')).toBe('warn');
 
     app.push({}, {
       ...baseSnap, testMode: true, phase: 'STOPPED',
@@ -4957,8 +4920,9 @@ describe('v1.0.14 页面：测试面板重排', () => {
         activity: { key: 'crawling', turn: null, moving: true }, verdict: 'bad',
       },
     });
-    expect(app.el('#tpRequireVal').textContent).toBe('停下别动');
-    expect(app.el('#tpVerdictHint').textContent).toBe('要停下');
+    expect(app.el('#tpActivityVal').textContent).toBe('前进或后退');
+    expect(app.el('#tpActivityLight').getAttribute('data-tone')).toBe('ok');
+    expect(app.el('#tpState').getAttribute('data-tone')).toBe('ok');
 
     app.push({}, {
       ...baseSnap, testMode: true, phase: 'POSTURE',
@@ -4970,11 +4934,11 @@ describe('v1.0.14 页面：测试面板重排', () => {
       },
     });
     expect(app.el('#tpActivityVal').textContent).toBe('站着');
-    expect(app.el('#tpRequireVal').textContent).toBe('爬下');
-    expect(app.el('#tpVerdictHint').textContent).toBe('要趴下');
+    expect(app.el('#tpActivityLight').getAttribute('data-tone')).toBe('ok');
+    expect(app.el('#tpState').getAttribute('data-tone')).toBe('ok');
   });
 
-  test('turn 低置信度：verdict 为 null 时提示方向信号弱、暂不判定', () => {
+  test('turn 低置信度：verdict 为 null 时仍按 activity 显示状态与 ok tone，不出现结论元素', () => {
     const app = mount();
     app.push({}, {
       ...baseSnap, testMode: true, phase: 'TURNING', magAccuracy: 0,
@@ -4987,10 +4951,10 @@ describe('v1.0.14 页面：测试面板重排', () => {
         activity: { key: 'still', turn: null, moving: false }, verdict: null,
       },
     });
-    expect(app.el('#tpVerdictBadge').textContent).toBe('--');
-    expect(app.el('#tpVerdictBadge').getAttribute('data-tone')).toBe('dim');
-    expect(app.el('#tpVerdictHint').classList.contains('hidden')).toBe(false);
-    expect(app.el('#tpVerdictHint').textContent).toBe('方向信号弱，暂不判定');
+    expect(app.el('#tpActivityVal').textContent).toBe('趴着不动');
+    expect(app.el('#tpActivityLight').getAttribute('data-tone')).toBe('ok');
+    expect(app.el('#tpState').getAttribute('data-tone')).toBe('ok');
+    expect(app.el('#tpHeadingLight').getAttribute('data-tone')).toBe('warn');
   });
 
   test('空格在 summary/details/button/a 上保留原生行为，不触发手动电击；焦点不在交互元素时仍能电击', () => {
@@ -5004,5 +4968,76 @@ describe('v1.0.14 页面：测试面板重排', () => {
     expect(shockCount()).toBe(0);
     app.keyDown('Space', { tagName: 'BODY' });
     expect(shockCount()).toBe(1);
+  });
+
+  test('测试模式：隐藏 #driveControls 并禁用键盘遥控；正常模式恢复', () => {
+    const app = mount();
+    app.push({}, { ...baseSnap, testMode: true, phase: 'MOVING' });
+    expect(app.el('#driveControls').classList.contains('hidden')).toBe(true);
+    ['KeyW', 'ArrowUp', 'KeyS', 'ArrowDown', 'KeyA', 'ArrowLeft', 'KeyD', 'ArrowRight', 'KeyE', 'KeyC']
+      .forEach((code) => app.keyDown(code));
+    expect(app.sent).toEqual([]);
+
+    app.push({}, { ...baseSnap, testMode: false, phase: 'MOVING' });
+    expect(app.el('#driveControls').classList.contains('hidden')).toBe(false);
+    app.keyDown('KeyW');
+    expect(app.sent.some((row) => row.action === 'press' && row.payload.cmd === 'forward')).toBe(true);
+  });
+});
+
+describe('v1.0.15 开关测试模式不误电击', () => {
+  const toggle = (core) => {
+    const on = core.setParams({ testMode: true });
+    expect(on.effects.some((e) => e.type === 'device.shock-stop')).toBe(true);
+    expect(core.snapshot().command).toBeNull();
+    return on;
+  };
+  test('停止缓冲中切入测试模式自由爬行，退出后不结算旧的停止检查', () => {
+    const core = calibrated();
+    core.action('press', { cmd: 'forward' }, 3500);
+    stepLoop(core, 3550, 5000, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
+    core.action('release', { cmd: 'forward' }, 5050);
+    toggle(core);
+    const free = stepLoop(core, 5100, 7000, (t) => crawling(t));
+    expect(effectsOf(free, 'device.shock')).toEqual([]);
+    core.setParams({ testMode: false });
+    const after = stepLoop(core, 7050, 10100, () => still());
+    core.action('press', { cmd: 'left' }, 10150);
+    after.push(...stepLoop(core, 10200, 10600, () => still()));
+    expect(effectsOf(after, 'device.shock')).toEqual([]);
+    expect(core.snapshot().stats.violations).toBe(0);
+  });
+  test('寸止压力一直高于临界：开关测试模式后不重复电击', () => {
+    const core = calibrated({ addonMode: 2, edgingMid: 8, edgingCritical: 15 }, { pressure: 16 });
+    toggle(core);
+    core.setParams({ testMode: false });
+    const runs = stepLoop(core, 3050, 6100, () => still({ pressure: 16 }));
+    runs.push({ ts: 6150, result: core.step({ nowMs: 6150, events: [] }) });
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+  });
+  test('测试模式里站起来，退出时不按旧姿态判失守', () => {
+    const core = calibrated();
+    toggle(core);
+    stepTilted(core, 3050, 4000, () => tiltedSample(70));
+    expect(core.snapshot().judge.activity.key).toBe('standing');
+    core.setParams({ testMode: false });
+    const runs = stepTilted(core, 4050, 4600, () => tiltedSample(70));
+    expect(effectsOf(runs, 'device.shock')).toEqual([]);
+  });
+});
+
+describe('v1.0.15 测试面板：当前状态大字醒目', () => {
+  const html = fs.readFileSync(path.join(CORE_DIR, 'index.html'), 'utf8');
+  test('状态卡只包住你现在与大号状态，移除要求/结论/当前判定，且大字字号足够', () => {
+    const card = html.slice(html.indexOf('id="tpState"'), html.indexOf('<div class="tp-row tp-compact">'));
+    expect(card).toContain('id="tpActivityVal"');
+    expect(card).not.toContain('id="tpRequireVal"');
+    expect(card).not.toContain('id="tpVerdictBadge"');
+    expect(card).not.toContain('id="tpVerdictHint"');
+    expect(html).not.toContain('id="tpExpectVal"');
+    const size = Number((html.match(/\.tp-hero-val\{font:\d+ (\d+)px/) || [])[1]);
+    expect(size).toBeGreaterThanOrEqual(28);
+    const reason = Number((html.match(/\.lv-main\{font:\d+ (\d+)px/) || [])[1]);
+    expect(reason).toBeGreaterThanOrEqual(18);
   });
 });

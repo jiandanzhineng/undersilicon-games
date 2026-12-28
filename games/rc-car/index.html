@@ -10,8 +10,8 @@
   "title": "遥控车",
   "description": "A 端发出前进、后退、左右转、立起来、爬下口令，B 端戴 DAN01 照做；不服从时 CUNZHI01 电击，档位逐级加强。",
   "howTo": "1. 映射 DAN01 姿态传感器（必需）\n2. 映射电击设备（必需）\n3. 附加规则开启时再映射提肛压力传感器\n4. 开始后按「开始校准」，倒计时内趴好（手和膝盖着地，DAN01 绑在后腰或背上），校准期间别动；A 端按方向键与起趴键指挥，两端均可随时急停",
-  "version": "1.0.14",
-  "releaseNotes": "违规原因改为「要求…，实际…」，一眼看懂哪里没做到；测试面板重排：先显示你现在在干啥、游戏要求什么、符不符合，详细数据收进折叠区。",
+  "version": "1.0.15",
+  "releaseNotes": "测试模式改成纯预测：大字显示「你现在在干啥」，分不清前进后退时显示「前进或后退」；去掉方向键、不发指令，传感器细节收进折叠区。",
   "runtime": "host",
   "core": "game-core.js",
   "events": "v2",
@@ -109,7 +109,7 @@
       "type": "boolean",
       "default": false,
       "label": "测试模式",
-      "description": "违规只提示原因、不电击、不升档，用来自测动作和校准",
+      "description": "只预测动作，不发口令、不判违规、不电击",
       "group": "core",
       "required": false
     },
@@ -371,7 +371,7 @@
       "title": "RC Car",
       "description": "The controller sends forward, backward, turn, stand up and get down orders. The wearer follows with a DAN01; disobeying triggers a CUNZHI01 shock that escalates level by level.",
       "howTo": "1. Map a DAN01 attitude sensor (required)\n2. Map a shock device (required)\n3. If an addon rule is on, also map a pelvic pressure sensor\n4. After starting, tap \"Start calibration\" and get in position during the countdown (hands and knees, DAN01 strapped to your lower back or back); hold still while calibrating. The controller uses the direction and posture keys; either side can E-Stop anytime",
-      "releaseNotes": "Violation reasons now read \"Wanted ..., got ...\" so you can see at a glance what went wrong. The test panel is reorganized: it first shows what you are doing now, what the game wants, and whether it matches; detailed data is folded under \"Detailed data\".",
+      "releaseNotes": "Test mode is now pure prediction: a large card shows what you are doing, and 'Moving (forward or back)' when it can't tell direction; the D-pad is gone and no commands are sent, with sensor details tucked into a collapsible section.",
       "devices": {
         "imu": "DAN01 attitude sensor",
         "punish": "Shock device",
@@ -420,7 +420,7 @@
         "calibSec": "Stay still this long at start to capture baselines.",
         "calibCountdownSec": "Seconds to wait after tapping Start calibration before capture begins, so you can get in position.",
         "voiceEnabled": "Whether the executor side plays voice prompts.",
-        "testMode": "Violations only show the reason: no shock, no level up. Use it to test motion and calibration.",
+        "testMode": "Observe motion only: no commands, penalties, or shocks.",
         "motionAccelStd": "Accel magnitude std above baseline counts as moving.",
         "motionGyroDps": "Mean gyro above baseline counts as moving.",
         "headingTolerance": "Allowed heading deviation within a short window while moving forward or backward (window = max(reaction time, 2s)).",
@@ -545,9 +545,9 @@ body::after{
 .energy.moving .energy-seg.on{background:var(--amber);border-color:var(--amber);box-shadow:0 0 8px rgba(255,176,32,.4)}
 .energy-label{font:11px var(--mono);color:var(--dim);text-align:center;letter-spacing:.06em}
 .energy-label b{color:var(--text);font-weight:500}
-.prompt{display:flex;align-items:center;gap:10px;min-height:48px;padding:10px 12px;border-left:2px solid var(--cyan);background:rgba(45,226,230,.06)}
+.prompt{display:flex;flex-wrap:wrap;align-items:center;gap:10px;min-height:48px;padding:10px 12px;border-left:2px solid var(--cyan);background:rgba(45,226,230,.06)}
 .prompt .tag{font:10px var(--mono);letter-spacing:.16em;color:var(--dim);text-transform:uppercase}
-#promptText{font-size:15px;letter-spacing:.04em}
+#promptText{flex:1;min-width:0;font-size:17px;font-weight:700;letter-spacing:.03em;line-height:1.35}
 .prompt.violating{border-color:var(--danger);background:rgba(255,59,92,.10)}
 .prompt.violating #promptText{color:#ffd5dc}
 .level{display:grid;gap:9px}
@@ -654,8 +654,9 @@ button:focus-visible,summary:focus-visible{outline:2px solid var(--cyan);outline
 kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25);border-bottom-width:2px;padding:0 3px;border-radius:2px}
 #flash{position:fixed;inset:0;z-index:9;pointer-events:none;opacity:0;box-shadow:inset 0 0 90px 24px rgba(255,59,92,.55);transition:opacity .18s}
 #flash.on{opacity:1}
-#toast{position:fixed;left:50%;bottom:28px;transform:translate(-50%,10px);z-index:8;max-width:calc(100vw - 32px);padding:10px 16px;border:1px solid rgba(255,176,32,.55);border-radius:2px;background:rgba(10,18,30,.96);color:var(--amber);font:13px var(--mono);letter-spacing:.04em;opacity:0;pointer-events:none;transition:opacity .15s,transform .15s}
-#toast.show{opacity:1;transform:translate(-50%,0)}
+#toast{display:none;flex:0 0 100%;min-width:0;padding-top:6px;border-top:1px solid var(--line-strong);color:var(--amber);font:700 16px/1.4 var(--sans);overflow-wrap:anywhere}
+#toast.show{display:block}
+body.is-test .stage,body.is-test .prompt,body.is-test .level,body.is-test .recent,body.is-test .telemetry,body.is-test .addon,body.is-test .dir,body.is-test .controls .hint,body.is-test #manualShockPanel,body.is-test #recalBtn{display:none}
 .calib-overlay{position:fixed;inset:0;z-index:5;display:flex;padding:16px;background:rgba(7,11,18,.92);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);overflow-y:auto}
 .calib-card{position:relative;width:100%;max-width:520px;margin:auto;padding:46px 20px 20px;background:var(--panel);border:1px solid var(--line-strong);box-shadow:0 0 40px rgba(45,226,230,.12);display:grid;gap:14px}
 .calib-card::before,.calib-card::after{content:"";position:absolute;width:14px;height:14px;border-color:var(--amber);border-style:solid;pointer-events:none}
@@ -717,22 +718,19 @@ kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25
 .tp-btn{flex:0 0 auto;padding:4px 10px;border:1px solid var(--line-strong);border-radius:2px;background:rgba(45,226,230,.05);color:var(--text);font:10px var(--mono);letter-spacing:.06em;cursor:pointer}
 .tp-btn:disabled{opacity:.4;cursor:not-allowed}
 .tp-note{margin:0;font:10px var(--mono);line-height:1.6;color:var(--dim)}
-.tp-hero{display:flex;align-items:center;gap:10px;min-width:0}
-.tp-bigdot{flex:0 0 auto;width:16px;height:16px;border-radius:50%;background:var(--dim);box-shadow:0 0 10px currentColor;color:var(--dim)}
+.tp-state{display:grid;gap:8px;min-width:0;padding:14px 14px 12px;border:1px solid var(--line-strong);border-left-width:4px;background:rgba(45,226,230,.04)}
+.tp-state[data-tone="ok"]{border-color:rgba(61,255,154,.55);background:rgba(61,255,154,.06)}
+.tp-state[data-tone="bad"]{border-color:rgba(255,59,92,.7);background:rgba(255,59,92,.10)}
+.tp-state[data-tone="warn"]{border-color:rgba(255,176,32,.6);background:rgba(255,176,32,.07)}
+.tp-hero{display:flex;align-items:center;gap:8px;min-width:0}
+.tp-bigdot{flex:0 0 auto;width:12px;height:12px;border-radius:50%;background:var(--dim);box-shadow:0 0 10px currentColor;color:var(--dim)}
 .tp-bigdot[data-tone="ok"]{background:var(--ok);color:var(--ok)}
 .tp-bigdot[data-tone="warn"]{background:var(--amber);color:var(--amber)}
 .tp-bigdot[data-tone="bad"]{background:var(--danger);color:var(--danger)}
-.tp-hero-text{flex:1 1 auto;min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 4px;font:12px var(--mono);color:var(--dim)}
-.tp-hero-val{font:700 19px var(--sans);line-height:1.25;color:var(--text);word-break:break-word}
-.tp-req{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0;padding:8px 0;border-top:1px solid rgba(45,226,230,.10);font:11px var(--mono);color:var(--dim)}
-.tp-req-label{flex:0 0 auto;letter-spacing:.06em;color:var(--dim)}
-.tp-req-val{flex:1 1 100px;min-width:0;color:var(--text);word-break:break-word}
-.tp-verdict{flex:0 0 auto;padding:3px 8px;border:1px solid var(--line-strong);border-radius:2px;font:700 11px var(--mono);letter-spacing:.04em;white-space:nowrap;color:var(--dim)}
-.tp-verdict[data-tone="ok"]{border-color:var(--ok);color:var(--ok);background:rgba(61,255,154,.08)}
-.tp-verdict[data-tone="bad"]{border-color:var(--danger);color:var(--danger);background:rgba(255,59,92,.08)}
-.tp-verdict[data-tone="warn"]{border-color:var(--amber);color:var(--amber);background:rgba(255,176,32,.08)}
-.tp-verdict-hint{flex:1 0 100%;min-width:0;color:var(--danger);word-break:break-word}
-.tp-compact{padding-top:8px}
+.tp-hero-label{font:12px var(--mono);letter-spacing:.1em;color:var(--dim)}
+.tp-hero-val{font:800 34px/1.15 var(--sans);letter-spacing:.04em;color:var(--text);word-break:break-word}
+.tp-hero-sub{min-height:18px;font:15px/1.4 var(--sans);color:var(--dim);word-break:break-word}
+.tp-compact{padding-top:8px;font-size:10px;opacity:.75}
 .tp-fit{flex:0 0 auto}
 .tp-sep{flex:0 0 auto;color:var(--dim)}
 .tp-details{min-width:0;border-top:1px solid rgba(45,226,230,.10);padding-top:6px}
@@ -740,19 +738,19 @@ kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25
 .tp-details .tp-rows{margin-top:2px}
 .tp-details .tp-row:first-child{border-top:0}
 .recent{display:grid;gap:6px}
-.lv-main{font:600 14px var(--sans);color:#ffd5dc;word-break:break-word}
+.lv-main{font:700 19px/1.35 var(--sans);color:#ffd5dc;word-break:break-word}
 .lv-main.none{color:var(--dim);font-weight:400}
 .lv-main.test{color:var(--amber)}
-.lv-sub{min-height:14px;font:10px var(--mono);color:var(--dim);letter-spacing:.04em;word-break:break-word}
+.lv-sub{min-height:14px;font:12px var(--mono);color:var(--dim);letter-spacing:.04em;word-break:break-word}
 .rr-list{list-style:none;margin:2px 0 0;padding:0;display:grid;gap:4px;max-height:170px;overflow-y:auto}
-.rr-item{display:grid;grid-template-columns:40px 32px minmax(0,1fr);gap:6px;align-items:baseline;padding:3px 6px;border-left:2px solid var(--dim);background:rgba(45,226,230,.03);font:10px var(--mono)}
+.rr-item{display:grid;grid-template-columns:44px max-content minmax(0,1fr);gap:6px;align-items:baseline;padding:5px 6px;border-left:2px solid var(--dim);background:rgba(45,226,230,.03);font:12px var(--sans)}
 .rr-item.violation{border-left-color:var(--danger)}
 .rr-item.violation .rr-text{color:#ffd5dc}
 .rr-item.complete{border-left-color:var(--ok)}
 .rr-item.complete .rr-text{color:var(--ok)}
-.rr-time,.rr-kind{color:var(--dim)}
+.rr-time,.rr-kind{font:10px var(--mono);color:var(--dim)}
 .rr-text{min-width:0;color:var(--text);word-break:break-word}
-.rr-detail{grid-column:3;min-width:0;font:9px/1.5 var(--mono);color:var(--dim);word-break:break-word}
+.rr-detail{grid-column:3;min-width:0;font:10px/1.5 var(--mono);color:var(--dim);word-break:break-word}
 .rr-empty{font:10px var(--mono);color:var(--dim)}
 .hidden{display:none!important}
 @media(prefers-reduced-motion:reduce){
@@ -778,10 +776,13 @@ kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25
   .controls > section:nth-child(1){grid-area:pad}
   .controls > section:nth-child(2){grid-area:shock}
   .controls > section:nth-child(3){grid-area:utils}
+  body.is-test .controls{grid-template-columns:1fr;grid-template-areas:"utils"}
   .controls .panel{padding:6px}
   .controls h3{margin-bottom:4px}
   .controls .hint{display:none}
   .dpad,.posture-pad{max-width:300px}
+  .dpad{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .dpad button{width:100%;min-width:0;min-height:56px}
   .shock-wrap{width:92px;height:92px;margin-top:2px}
   #shockBtn{width:76px;height:76px;font-size:11px}
 }
@@ -820,18 +821,13 @@ kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25
     <div class="stack">
       <section class="panel test-panel hidden" id="testPanel" aria-label="测试面板">
         <h3 data-en="TEST PANEL">测试面板</h3>
-        <div class="tp-hero">
-          <i class="tp-bigdot" id="tpActivityLight" data-tone="warn"></i>
-          <div class="tp-hero-text">
-            <span class="tp-hero-label" data-en="You are:">你现在：</span>
-            <b class="tp-hero-val" id="tpActivityVal">--</b>
+        <div class="tp-state" id="tpState" data-tone="dim">
+          <div class="tp-hero">
+            <i class="tp-bigdot" id="tpActivityLight" data-tone="warn"></i>
+            <span class="tp-hero-label" data-en="Current estimate">当前动作预测</span>
           </div>
-        </div>
-        <div class="tp-req">
-          <span class="tp-req-label" data-en="Game wants:">游戏要求：</span>
-          <span class="tp-req-val" id="tpRequireVal">--</span>
-          <span class="tp-verdict" id="tpVerdictBadge" data-tone="ok">--</span>
-          <span class="tp-verdict-hint hidden" id="tpVerdictHint"></span>
+          <b class="tp-hero-val" id="tpActivityVal">--</b>
+          <span class="tp-hero-sub" id="tpActivitySub"></span>
         </div>
         <div class="tp-row tp-compact">
           <i class="tp-light" id="tpSensorLight" data-tone="warn"></i>
@@ -866,17 +862,12 @@ kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25
             <span class="tp-sub hidden" id="tpHeadingSub"></span>
           </div>
           <div class="tp-row">
-            <i class="tp-light" id="tpExpectLight" data-tone="ok"></i>
-            <span class="tp-name" data-en="Now">当前判定</span>
-            <span class="tp-val" id="tpExpectVal">--</span>
-          </div>
-          <div class="tp-row">
             <span class="tp-name" data-en="Data">数据</span>
             <span class="tp-val" id="tpSensorDetail">--</span>
           </div>
         </div>
         </details>
-        <p class="tp-note" data-en="Test mode never shocks automatically; the manual shock button still works.">测试模式不会自动电击，手动电击按钮仍可用来试电击。</p>
+        <p class="tp-note" data-en="Move freely to see the estimate. No commands, penalties, or shocks.">自由做动作，观察识别结果。不发口令、不判违规、不电击。</p>
       </section>
       <div class="stage">
         <section class="panel compass-panel" aria-label="航向罗盘">
@@ -917,6 +908,7 @@ kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25
       <div class="prompt" id="promptBanner" role="status" aria-live="polite">
         <span class="tag" data-en="ORDER">口令</span>
         <span id="promptText" data-en="Awaiting host">等待宿主连接</span>
+        <div id="toast"></div>
       </div>
 
       <section class="panel level" aria-label="惩罚档位">
@@ -979,7 +971,7 @@ kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25
     </div>
 
     <aside class="controls">
-      <section class="panel">
+      <section class="panel" id="driveControls">
         <h3 data-en="CONTROL">遥控</h3>
         <div class="dpad" id="dpad">
           <button type="button" data-cmd="forward" aria-label="前进 Forward"><span class="glyph">▲</span><span class="lbl">W</span></button>
@@ -993,7 +985,7 @@ kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25
           <button type="button" id="proneBtn" data-cmd="prone" aria-label="爬下 Get down"><span class="glyph">⤓</span><span class="txt" data-en="Get down">爬下</span><span class="lbl">C</span></button>
         </div>
       </section>
-      <section class="panel">
+      <section class="panel" id="manualShockPanel">
         <h3 data-en="MANUAL SHOCK">手动电击</h3>
         <div class="shock-wrap">
           <svg id="shockRing" viewBox="0 0 118 118" aria-hidden="true">
@@ -1063,7 +1055,6 @@ kbd{font:10px var(--mono);color:var(--text);border:1px solid rgba(45,226,230,.25
     </div>
   </div>
 </div>
-<div id="toast" role="status" aria-live="polite"></div>
 <div id="flash"></div>
 <script src="i18n.js"></script>
 <script src="game.js"></script>

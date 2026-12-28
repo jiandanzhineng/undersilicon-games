@@ -338,8 +338,13 @@
   }
 
   // 只在 host 模式（执行端）发声；remote 只显示文字
+  var voiceTestMode = false;
   function handleVoice(snapshot) {
     if (!bridge || bridge.mode !== 'host') return;
+    // 刚进入纯预测：清掉还在播或等手势重试的口令
+    var testNow = !!(snapshot && snapshot.testMode);
+    if (testNow && !voiceTestMode) voicePlayer.stop();
+    voiceTestMode = testNow;
     var prompt = snapshot && snapshot.prompt;
     if (!prompt || !Number.isFinite(Number(prompt.seq))) return;
     var seq = Number(prompt.seq);
@@ -347,6 +352,7 @@
     lastPromptSeq = seq;
     if (!voiceEnabled) return;
     var key = String(prompt.key || '');
+    if (testNow && (key.indexOf('cmd_') === 0 || key === 'violation' || key === 'edging_peak')) return;
     if (!VOICE_KEYS[key]) return;
     var kind = (key === 'violation' || key.indexOf('cmd_') === 0) ? 'critical' : 'state';
     voicePlayer.play(key, { kind: kind });
@@ -378,6 +384,9 @@
     if (!lv || !Number.isFinite(at)) return;
     if (at === lastToastViolationAt) return;
     lastToastViolationAt = at;
+    // 口令栏已经写出同一原因时不再重复
+    var pk = snapshot.prompt && snapshot.prompt.key;
+    if (lv.message && (pk === 'violation' || pk === 'edging_peak')) return;
     showToast(lv.message || lv.label || '', 3000);
   }
   // ---- 罗盘 ----
@@ -937,8 +946,16 @@
     calibrating: '校准中',
     standing: '站着',
     rising: '正在起身或趴下',
-    crawling: '趴着在爬',
+    crawling: '前进或后退',
     still: '趴着不动'
+  };
+  var ACTIVITY_SUB = {
+    offline: '收不到传感器数据，检查连接',
+    calibrating: '校准中，别动',
+    standing: '姿态判定为直立',
+    rising: '倾角在趴和立之间',
+    crawling: '在动，但分不清前进还是后退',
+    still: '趴着没动'
   };
   function testActivityText(activity) {
     var a = activity || {};
@@ -946,131 +963,41 @@
     if (key === 'turning') return t(a.turn === 'right' ? '趴着在右转' : '趴着在左转');
     return t(ACTIVITY_TEXT[key] || '传感器没数据');
   }
+  function testActivitySub(activity) {
+    var a = activity || {};
+    var key = a.key || 'offline';
+    return t(ACTIVITY_SUB[key] || '');
+  }
   function testActivityTone(activity) {
     var key = activity && activity.key;
     if (key === 'offline') return 'bad';
     if (key === 'calibrating' || key === 'rising') return 'warn';
     return 'ok';
   }
-  function testRequireText(s, j, remainSec) {
-    var expect = j.expect || 'idle';
-    var cmd = s.command || {};
-    if (expect === 'move') {
-      var back = cmd.cmd === 'backward';
-      if (remainSec == null) return t(back ? '后退' : '前进');
-      return t(back ? '后退（剩 {n} 秒）' : '前进（剩 {n} 秒）', { n: fmtNum(remainSec, 1) });
-    }
-    if (expect === 'turn') {
-      var left = cmd.cmd !== 'right';
-      return t(left ? '左转 {deg}°' : '右转 {deg}°', { deg: fmtNum(cmd.targetDeg, 0) });
-    }
-    if (expect === 'stand') return t('立起来');
-    if (expect === 'prone') return t('爬下');
-    if (expect === 'stop') return t('停下别动');
-    if (expect === 'calibrate') return t('校准时别动');
-    return t('保持静止');
-  }
-  function testVerdictInfo(verdict) {
-    if (verdict === 'ok') return { text: t('✓ 符合'), tone: 'ok' };
-    if (verdict === 'bad') return { text: t('✗ 不符合'), tone: 'bad' };
-    if (verdict === 'wait') return { text: t('… 进行中'), tone: 'warn' };
-    return { text: '--', tone: 'dim' };
-  }
-  function testVerdictHint(s, j) {
-    var expect = j.expect || 'idle';
-    var cmd = s.command || {};
-    if (expect === 'move') return t('要动起来');
-    if (expect === 'turn') {
-      if (j.verdict == null && (j.heading || {}).confidence === 'low') return t('方向信号弱，暂不判定');
-      return t(cmd.cmd === 'right' ? '要往右转' : '要往左转');
-    }
-    if (expect === 'stand') return t('要立起来');
-    if (expect === 'prone') return t('要趴下');
-    if (expect === 'stop' || expect === 'idle') {
-      var key = (j.activity || {}).key;
-      if (s.posture === 'prone' && (key === 'standing' || key === 'rising')) return t('要趴回去');
-      if (s.posture === 'standing' && key !== 'standing') return t('要站回去');
-    }
-    if (expect === 'stop' || expect === 'idle' || expect === 'calibrate') return t('要停下');
-    return '';
-  }
-  function renderTestTop(s, j, remainSec) {
+  function renderTestTop(j) {
     var activity = j.activity || { key: 'offline' };
-    setTone('tpActivityLight', testActivityTone(activity));
+    var tone = testActivityTone(activity);
+    setTone('tpActivityLight', tone);
+    setTone('tpState', tone);
     setVal('tpActivityVal', testActivityText(activity));
-    setVal('tpRequireVal', testRequireText(s, j, remainSec));
-    var v = testVerdictInfo(j.verdict);
-    setTone('tpVerdictBadge', v.tone);
-    setVal('tpVerdictBadge', v.text);
-    var hintEl = $('#tpVerdictHint');
-    if (hintEl) {
-      var hint = j.verdict === 'bad' || (j.verdict == null && j.expect === 'turn')
-        ? testVerdictHint(s, j) : '';
-      hintEl.textContent = hint;
-      hintEl.classList.toggle('hidden', !hint);
-    }
+    setVal('tpActivitySub', testActivitySub(activity));
   }
-  function testExpectText(s, j, remainSec) {
-    var expect = j.expect || 'idle';
-    var cmd = s.command || {};
-    var heading = j.heading || {};
-    var remain = remainSec == null ? '' : ' · ' + t('剩余 {n} 秒', { n: remainSec });
-    if (expect === 'calibrate') return t('先完成校准') + remain;
-    if (expect === 'idle') return t('待命：保持静止，按方向键或起趴键试动作');
-    if (expect === 'move') {
-      var tol = fmtNum(Number(heading.tolerance) || 0, 0);
-      var key = cmd.cmd === 'backward' ? '后退中：要一直在动，朝向偏差不超过 {tol}°' : '前进中：要一直在动，朝向偏差不超过 {tol}°';
-      return t(key, { tol: tol }) + remain;
-    }
-    if (expect === 'turn') {
-      var turnKey = cmd.cmd === 'right' ? '右转：已转 {progress}°/{target}°' : '左转：已转 {progress}°/{target}°';
-      return t(turnKey, { progress: fmtNum(cmd.progressDeg, 0), target: fmtNum(cmd.targetDeg, 0) }) + remain;
-    }
-    if (expect === 'stop') return t('已停下：缓冲结束后要保持静止') + remain;
-    if (expect === 'stand') return t('要在 {n} 秒内站直', { n: remainSec == null ? '--' : remainSec });
-    if (expect === 'prone') return t('要在 {n} 秒内趴好', { n: remainSec == null ? '--' : remainSec });
-    return t('待命');
-  }
-
-  function testExpectTone(s, j) {
-    var expect = j.expect || 'idle';
-    var motion = j.motion || {};
-    var heading = j.heading || {};
-    var posture = j.posture || {};
-    var cmd = s.command || {};
-    if (expect === 'calibrate') return 'warn';
-    if (expect === 'move') {
-      if (!motion.moving) return 'bad';
-      if (heading.confidence !== 'low' && Math.abs(Number(heading.delta) || 0) > (Number(heading.tolerance) || 0)) return 'bad';
-      return 'ok';
-    }
-    if (expect === 'turn') return (Number(cmd.progressDeg) || 0) >= (Number(cmd.targetDeg) || 0) ? 'ok' : 'warn';
-    if (expect === 'stop') return motion.moving ? 'bad' : 'ok';
-    if (expect === 'stand') return (Number(posture.tiltDeg) || 0) >= (Number(posture.standAngleDeg) || 0) ? 'ok' : 'warn';
-    if (expect === 'prone') return (Number(posture.tiltDeg) || 0) <= (Number(posture.proneAngleDeg) || 0) ? 'ok' : 'warn';
-    return 'ok';
-  }
-
-  function renderTestPanel(s, extraMs) {
+  function renderTestPanel(s) {
     var test = !!(s && s.testMode);
     var panel = $('#testPanel');
     if (panel) panel.classList.toggle('hidden', !test);
     var pill = $('#testModePill');
     if (pill) pill.classList.toggle('hidden', !test);
+    var drive = $('#driveControls');
+    if (drive) drive.classList.toggle('hidden', test);
+    if (document.body) document.body.classList.toggle('is-test', test);
     if (!test) return;
     var j = s.judge || {};
-    var deadline = j.expectDeadlineMs == null ? null : Number(j.expectDeadlineMs);
-    var remainMs = deadline != null && Number.isFinite(deadline)
-      ? Math.max(0, deadline - coreNow(s, extraMs || 0))
-      : null;
-    var remainSec = remainMs == null ? null : Math.ceil(remainMs / 1000);
-    var remainSec1 = remainMs == null ? null : Math.round(remainMs / 100) / 10;
-    renderTestTop(s, j, remainSec1);
+    renderTestTop(j);
     renderTestSensor(s);
     renderTestMotion(s, j);
     renderTestPosture(s, j);
     renderTestHeading(s, j);
-    renderTestExpect(s, j, remainSec);
   }
 
   function renderTestSensor(s) {
@@ -1122,20 +1049,14 @@
   }
 
   function renderTestPosture(s, j) {
+    // 测试面板只在纯预测模式显示：按实时倾角给姿态，不沿用游戏状态机里的姿态要求
     var p = j.posture || {};
-    var expect = j.expect || 'idle';
     var tilt = Number(p.tiltDeg) || 0;
     var standDeg = Number(p.standAngleDeg) || 0;
     var proneDeg = Number(p.proneAngleDeg) || 0;
-    var prone = p.posture !== 'standing';
-    var tone = 'ok';
-    if (expect === 'stand' || expect === 'prone') {
-      var reached = expect === 'stand' ? tilt >= standDeg : tilt <= proneDeg;
-      tone = reached ? 'ok' : 'warn';
-    } else if (prone && tilt > Math.min(standDeg - 10, proneDeg + 20)) tone = 'bad';
-    else if (!prone && tilt < Math.max(proneDeg + 10, standDeg - 15)) tone = 'bad';
-    setTone('tpPostureLight', tone);
-    setVal('tpPostureVal', t(prone ? '趴姿' : '直立') + ' · ' + t('倾角') + ' ' + fmtDeg(tilt)
+    var label = tilt >= standDeg ? '直立' : (tilt <= proneDeg ? '趴姿' : '起身或趴下中');
+    setTone('tpPostureLight', tilt > proneDeg && tilt < standDeg ? 'warn' : 'ok');
+    setVal('tpPostureVal', t(label) + ' · ' + t('倾角') + ' ' + fmtDeg(tilt)
       + ' · ' + t('趴下 ≤ {prone}°，直立 ≥ {stand}°', { prone: fmtNum(proneDeg, 0), stand: fmtNum(standDeg, 0) }));
   }
 
@@ -1157,10 +1078,6 @@
     }
   }
 
-  function renderTestExpect(s, j, remainSec) {
-    setTone('tpExpectLight', testExpectTone(s, j));
-    setVal('tpExpectVal', testExpectText(s, j, remainSec));
-  }
 
   function renderSnapshot(s) {
     renderPrompt(s);
@@ -1172,7 +1089,7 @@
     renderRecent(s, 0);
     renderTiles(s);
     renderAddon(s);
-    renderTestPanel(s, 0);
+    renderTestPanel(s);
     renderDir(s);
   }
 
@@ -1183,7 +1100,7 @@
     var banner = $('#promptBanner');
     if (banner) banner.classList.remove('violating');
     renderCalibOverlay(null, 0);
-    renderTestPanel(null, 0);
+    renderTestPanel(null);
     updateControls(null);
   }
 
@@ -1281,6 +1198,7 @@
 
   function isCmdAllowed(cmd, s) {
     if (!s || !s.running || s.ended) return false;
+    if (s.testMode) return false;
     if (s.phase === 'CALIBRATING' || s.phase === 'WAIT_CALIB' || s.phase === 'COUNTDOWN' || s.paused) return false;
     var posture = s.posture === 'standing' ? 'standing' : 'prone';
     var curCmd = s.command && s.command.cmd ? String(s.command.cmd) : '';
@@ -1308,6 +1226,7 @@
 
   function tapPosture(cmd) {
     if (!bridge || !authorized) return;
+    if (lastSnapshot && lastSnapshot.testMode) return;
     if (!isCmdAllowed(cmd, lastSnapshot)) {
       sendBlockedPress(cmd, lastSnapshot);
       return;
@@ -1333,6 +1252,7 @@
 
   function press(cmd, source, key, pointerId) {
     if (!bridge || !authorized) return;
+    if (lastSnapshot && lastSnapshot.testMode) return;
     if (!isCmdAllowed(cmd, lastSnapshot)) {
       sendBlockedPress(cmd, lastSnapshot);
       return;
@@ -1430,7 +1350,6 @@
     renderCalibOverlay(s, extra);
     renderCompass(s);
     updateRecentAge(s, extra);
-    renderTestPanel(s, extra);
     var readyAt = Number(s.manualShockReadyAtMs) || 0;
     var left = Math.max(0, readyAt - now);
     var val = $('#shockValue');
@@ -1538,7 +1457,7 @@
         }
         return;
       }
-      if (isTyping(e.target)) return;
+      if (isTyping(e.target) || (lastSnapshot && lastSnapshot.testMode)) return;
       if (e.code === 'Space') {
         // 焦点在按钮 / 折叠摘要等原生交互元素上时保留原生激活（Tab 键盘操作）
         var tag = String((e.target && e.target.tagName) || '').toUpperCase();

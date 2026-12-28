@@ -14,7 +14,7 @@
 // accel int16×0.00478515625 m/s²，gyro int16×0.0625 °/s，小端十六进制。
 
 const GAME_ID = 'rc-car';
-const VERSION = '1.0.14';
+const VERSION = '1.0.15';
 const TITLE = '遥控车';
 
 const LOG_LIMIT = 20;
@@ -96,7 +96,7 @@ const PARAMS = [
   { key: 'calibSec', type: 'number', default: 3, min: 2, max: 10, step: 1, label: '校准时长', unit: '秒', group: 'core', description: '开局保持静止采集基线的时长' },
   { key: 'calibCountdownSec', type: 'number', default: 5, min: 0, max: 15, step: 1, label: '校准倒计时', unit: '秒', group: 'core', description: '点开始校准后，等几秒再开始采集，留时间趴好' },
   { key: 'voiceEnabled', type: 'boolean', default: true, label: '语音播报', group: 'core', description: '执行端是否播放口令语音' },
-  { key: 'testMode', type: 'boolean', default: false, label: '测试模式', group: 'core', description: '违规只提示原因、不电击、不升档，用来自测动作和校准', required: false },
+  { key: 'testMode', type: 'boolean', default: false, label: '测试模式', group: 'core', description: '只预测动作，不发口令、不判违规、不电击', required: false },
   { key: 'motionAccelStd', type: 'number', default: 0.15, min: 0.05, max: 5, step: 0.05, label: '动作加速度阈值', unit: 'm/s²', group: 'difficulty', description: '加速度模长标准差超过基线多少算在动', required: false },
   { key: 'motionGyroDps', type: 'number', default: 20, min: 2, max: 200, step: 1, label: '动作角速度阈值', unit: '°/s', group: 'difficulty', description: '角速度均值超过基线多少算在动', required: false },
   { key: 'headingTolerance', type: 'number', default: 35, min: 10, max: 90, step: 1, label: '朝向容差', unit: '°', group: 'difficulty', description: '前进/后退时允许在短时间窗口内偏离参考朝向的角度（窗口取反应时间与 2 秒的较大值）', required: false },
@@ -538,6 +538,20 @@ class RcCarCore {
     }
     rt.level = clamp(rt.level, 1, this._maxLevel());
     if (previousMode !== this.cfg.addonMode) this._resetAddon(rt.lastUpdateTs);
+    const judging = rt.running && ![PHASE.WAIT_CALIB, PHASE.COUNTDOWN, PHASE.CALIBRATING].includes(rt.phase);
+    if (changes.testMode && judging && this.cfg.testMode) {
+      // 进入纯预测：结束当前指令和待结算检查，停掉正在输出的电击
+      rt.command = null;
+      rt.pendingCheck = null;
+      rt.stopCheckAtMs = 0;
+      rt.stoppedAtMs = 0;
+      rt.phase = PHASE.STOPPED;
+      rt.prompt = null;
+      this._effects.push({ type: 'device.shock-stop', role: 'punish' });
+    } else if (changes.testMode && judging) {
+      // 退出纯预测：测试期间姿态、压力锁存、停止窗口都不可信，重新校准后再开始判罚
+      this._recalibrate(rt.lastUpdateTs);
+    }
     this._log('info', '参数已更新', rt.lastUpdateTs, {
       event: 'params',
       changes,
@@ -556,6 +570,7 @@ class RcCarCore {
     if (!Number.isFinite(nowMs)) return this._fail('INVALID_TIME', 'nowMs 必须是有限数字');
     if (!this.rt.running) return this._fail('NOT_RUNNING', '游戏未运行');
     const data = isPlainObject(payload) ? payload : {};
+    if (this.cfg.testMode && ['press', 'press-ignored', 'release', 'shock'].includes(name)) return this._ok(nowMs);
     // 页面已判定按键无效：只记日志，不建立指令、不改状态、不出 effects（暂停中也允许记录）
     if (name === 'press-ignored') {
       const ignoredCmd = String(data.cmd || '');
@@ -824,7 +839,7 @@ class RcCarCore {
     if (tilt > cfg.proneAngleDeg && tilt < cfg.standAngleDeg) {
       return { key: 'rising', turn: null, moving };
     }
-    if (rt.posture === POSTURE.STANDING || tilt >= cfg.standAngleDeg) {
+    if ((!cfg.testMode && rt.posture === POSTURE.STANDING) || tilt >= cfg.standAngleDeg) {
       return { key: 'standing', turn: null, moving };
     }
     if (this._headingConfidence() === 'high') {
@@ -1985,12 +2000,16 @@ class RcCarCore {
       this._checkCalibration(nowMs);
       if (rt.phase === PHASE.CALIBRATING) return;
     }
-    this._checkAddonDeadline(nowMs);
-    this._checkKeepalive(nowMs);
+    if (!this.cfg.testMode) {
+      this._checkAddonDeadline(nowMs);
+      this._checkKeepalive(nowMs);
+    }
     // IMU 离线：暂停全部判定与附加规则，只保留 A 端的按住超时处理
     if (!rt.sensorOnline) return;
     // 姿态与校准基准相差过大：确认后提示重新校准（不电击、不计违规）；未确认前也暂缓全部判定
     if (!this._checkCalibrationTilt(nowMs)) return;
+    // 纯预测只保留采样、校准和连接状态，不跑游戏判罚或附加规则。
+    if (this.cfg.testMode) return;
     this._updateAddon(nowMs);
     if (rt.phase === PHASE.MOVING && rt.command && DRIVE_CMDS.has(rt.command.cmd)) {
       this._recordHeadingHistory(nowMs);
