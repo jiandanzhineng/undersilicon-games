@@ -2072,7 +2072,7 @@ describe('v1.0.8 诊断日志与传感器健康', () => {
     const runs = stepLoop(core, 3050, 3800, () => still({ pressure: 8 }));
     const logs = violationLogs(runs);
     expect(logs).toHaveLength(1);
-    expect(logs[0].message).toBe('不服从（提肛压力不足 8.0/13.0kPa），电击 10V');
+    expect(logs[0].message).toBe('不服从（要求提肛压力 ≥ 13.0 kPa，实际8.0 kPa），电击 10V');
     expect(logs[0].detail).toMatchObject({
       event: 'violation', reason: 'pelvic', cmd: null, phase: 'STOPPED', posture: 'prone',
       level: 1, voltage: 10, durationMs: 1000, escalated: true,
@@ -2087,7 +2087,7 @@ describe('v1.0.8 诊断日志与传感器健康', () => {
     const runs = stepLoop(core, 3050, 3200, () => still({ pressure: 16 }));
     const logs = violationLogs(runs);
     expect(logs).toHaveLength(1);
-    expect(logs[0].message).toBe('不服从（寸止压力 16.0kPa 达到临界 15.0kPa），电击 10V');
+    expect(logs[0].message).toBe('不服从（要求压力低于 15.0 kPa，实际16.0 kPa），电击 10V');
     expect(logs[0].detail).toMatchObject({
       reason: 'edging', cmd: null, phase: 'STOPPED', level: 1, voltage: 10,
       durationMs: 1000, escalated: false, pressure: 16, mid: 8, critical: 15,
@@ -2100,7 +2100,7 @@ describe('v1.0.8 诊断日志与传感器健康', () => {
     const runs = stepLoop(core, 3550, 6700, () => still(), { refill: { cmd: 'forward', nextAt: 3900 } });
     const logs = violationLogs(runs);
     expect(logs).toHaveLength(1);
-    expect(logs[0].message).toContain('不服从（未起步：加速度波动');
+    expect(logs[0].message).toBe('不服从（要求前进，实际没动），电击 10V');
     expect(logs[0].message).toContain('电击 10V');
     expect(logs[0].detail).toMatchObject({
       reason: 'no-start', cmd: 'forward', phase: 'MOVING', posture: 'prone',
@@ -2120,7 +2120,7 @@ describe('v1.0.8 诊断日志与传感器健康', () => {
     const runs = stepLoop(core, 4650, 7600, () => still(), { refill: { cmd: 'forward', nextAt: 4650 } });
     const logs = violationLogs(runs);
     expect(logs.length).toBeGreaterThanOrEqual(1);
-    expect(logs[0].message).toContain('未继续移动');
+    expect(logs[0].message).toBe('不服从（要求一直前进，实际中途停了），电击 10V');
     expect(logs[0].detail).toMatchObject({
       reason: 'no-move', cmd: 'forward', phase: 'MOVING', level: 1, voltage: 10,
       durationMs: 1000, escalated: true, accelThreshold: 0.15, gyroThreshold: 20.19,
@@ -2136,7 +2136,7 @@ describe('v1.0.8 诊断日志与传感器健康', () => {
     const runs = stepLoop(core, 6100, 8200, (t) => crawling(t));
     const logs = violationLogs(runs);
     expect(logs).toHaveLength(1);
-    expect(logs[0].message).toContain('未停止');
+    expect(logs[0].message).toBe('不服从（要求停下别动，实际还在动），电击 10V');
     expect(logs[0].detail).toMatchObject({
       reason: 'not-stopped', cmd: null, phase: 'STOPPED', posture: 'prone',
       level: 1, voltage: 10, durationMs: 1000, escalated: true, accelThreshold: 0.15,
@@ -2157,8 +2157,8 @@ describe('v1.0.8 诊断日志与传感器健康', () => {
     });
     const logs = violationLogs(runs);
     expect(logs).toHaveLength(1);
-    expect(logs[0].message).toContain('朝向偏离');
-    expect(logs[0].message).toContain('超过容差 35.0°');
+    expect(logs[0].message).toContain('要求直着前进（偏差 ≤ 35°），实际偏了');
+    expect(logs[0].message).toContain('电击 10V');
     expect(logs[0].detail).toMatchObject({
       reason: 'off-heading', cmd: 'forward', phase: 'MOVING', level: 1, voltage: 10,
       durationMs: 1000, escalated: true, tolerance: 35, confidence: 'high',
@@ -2177,7 +2177,7 @@ describe('v1.0.8 诊断日志与传感器健康', () => {
     const runs = stepLoop(core, 3950, 6600, () => still());
     const logs = violationLogs(runs);
     expect(logs).toHaveLength(1);
-    expect(logs[0].message).toBe('不服从（转向不足 0.0/20.0°），电击 10V');
+    expect(logs[0].message).toBe('不服从（要求右转 20°，实际只转了 0°），电击 10V');
     expect(logs[0].detail).toMatchObject({
       reason: 'turn-timeout', cmd: 'right', phase: 'TURNING', level: 1, voltage: 10,
       durationMs: 1000, escalated: true, progressDeg: 0, targetDeg: 20,
@@ -2190,7 +2190,7 @@ describe('v1.0.8 诊断日志与传感器健康', () => {
     const timeoutRuns = stepTilted(timeoutCore, 3550, 5700, () => tiltedSample(5));
     const timeoutLogs = violationLogs(timeoutRuns);
     expect(timeoutLogs).toHaveLength(1);
-    expect(timeoutLogs[0].message).toContain('起趴超时');
+    expect(timeoutLogs[0].message).toContain('要求立起来（倾角 ≥ 55°），实际还没立起来，倾角');
     expect(timeoutLogs[0].detail).toMatchObject({
       reason: 'posture-timeout', cmd: 'stand', phase: 'POSTURE', posture: 'prone',
       level: 1, voltage: 10, durationMs: 1000, escalated: true, thresholdDeg: 55,
@@ -2201,7 +2201,7 @@ describe('v1.0.8 诊断日志与传感器健康', () => {
     const brokenRuns = stepTilted(brokenCore, 3500, 3600, () => tiltedSample(52));
     const brokenLogs = violationLogs(brokenRuns);
     expect(brokenLogs).toHaveLength(1);
-    expect(brokenLogs[0].message).toContain('姿态失守');
+    expect(brokenLogs[0].message).toContain('要求保持趴姿，实际身体抬起来了，倾角');
     expect(brokenLogs[0].detail).toMatchObject({
       reason: 'posture-broken', cmd: null, phase: 'STOPPED', posture: 'prone',
       level: 1, voltage: 10, durationMs: 1000, escalated: true, thresholdDeg: 45,
@@ -3840,8 +3840,14 @@ describe('v1.0.13 测试模式与最近判定', () => {
     });
     expect(snap.lastViolation.atMs).toBeGreaterThanOrEqual(6500);
     expect(snap.lastViolation.label).toBe('未起步');
-    expect(snap.lastViolation.message).toContain('未起步');
-    expect(snap.lastViolation.message).toContain('m/s²');
+    expect(snap.lastViolation.want).toBe('前进');
+    expect(snap.lastViolation.actual).toBe('没动');
+    expect(snap.lastViolation.message).toBe('要求前进，实际没动');
+    expect(snap.lastViolation.detail).toContain('m/s²');
+    expect(snap.recentResults[0]).toMatchObject({
+      reason: 'no-start', want: '前进', actual: '没动', message: '要求前进，实际没动',
+    });
+    expect(snap.recentResults[0].detail).toContain('m/s²');
     const testLog = runs.flatMap((r) => r.result.logs).find((l) => l.detail && l.detail.event === 'violation');
     expect(testLog.message).toBe(`测试模式：不服从（${snap.lastViolation.message}），本应电击 10V，未执行`);
     expect(testLog.detail.test).toBe(true);
@@ -3863,7 +3869,10 @@ describe('v1.0.13 测试模式与最近判定', () => {
     expect(snap.lastViolation).toEqual({
       reason: 'no-start',
       label: '未起步',
-      message: expect.stringContaining('未起步'),
+      message: '要求前进，实际没动',
+      want: '前进',
+      actual: '没动',
+      detail: expect.stringContaining('m/s²'),
       atMs: expect.any(Number),
       cmd: 'forward',
       level: 1,
@@ -3898,8 +3907,10 @@ describe('v1.0.13 测试模式与最近判定', () => {
     expect(snap.recentResults).toHaveLength(6);
     expect(snap.recentResults[0]).toMatchObject({
       kind: 'violation', cmd: 'right', reason: 'turn-timeout', label: '转向不足', test: false,
+      want: '右转 20°', actual: '只转了 0°',
     });
-    expect(snap.recentResults[0].message).toContain('转向不足');
+    expect(snap.recentResults[0].message).toBe('要求右转 20°，实际只转了 0°');
+    expect(snap.recentResults[0].detail).toContain('转向不足 0.0/20.0°');
     expect(snap.recentResults[0].voltage).toBeGreaterThanOrEqual(10);
     expect(snap.recentResults[5]).toMatchObject({ kind: 'complete', cmd: 'forward' });
     for (let i = 0; i < 4; i += 1) {
@@ -4139,14 +4150,19 @@ describe('v1.0.13 页面：测试面板与最近判定', () => {
     expect(app.el('#recentResults').innerHTML).toContain('暂无判定记录');
 
     const violation = {
-      reason: 'no-start', label: '未起步', message: '未起步：加速度波动 0.02/0.15m/s²，角速度 0.2/20.0°/s',
+      reason: 'no-start', label: '未起步', message: '要求前进，实际没动',
+      want: '前进', actual: '没动', detail: '加速度波动 0.02/0.15m/s²，角速度 0.2/20.0°/s',
       atMs: 2500, cmd: 'forward', level: 1, voltage: 10, durationMs: 1000, test: false,
     };
     const snap = {
       ...baseSnap,
       lastViolation: violation,
       recentResults: [
-        { kind: 'violation', atMs: 2500, cmd: 'forward', reason: 'no-start', label: '未起步', message: violation.message, voltage: 10, test: false },
+        {
+          kind: 'violation', atMs: 2500, cmd: 'forward', reason: 'no-start', label: '未起步',
+          message: violation.message, want: violation.want, actual: violation.actual, detail: violation.detail,
+          voltage: 10, test: false,
+        },
         { kind: 'complete', atMs: 2000, cmd: 'forward', label: '完成', message: '前进 完成' },
       ],
     };
@@ -4160,6 +4176,11 @@ describe('v1.0.13 页面：测试面板与最近判定', () => {
     expect(listHtml).toContain('rr-item complete');
     expect(listHtml).toContain('00:01');
     expect(listHtml).toContain('前进 完成');
+    expect(listHtml).toContain('要求前进，实际没动');
+    expect(listHtml).toContain('rr-detail');
+    expect(listHtml).toContain('加速度波动 0.02/0.15m/s²');
+    app.push({}, { ...snap, prompt: { key: 'violation', seq: 1 } });
+    expect(app.el('#promptText').textContent).toBe('没有照做 · 要求前进，实际没动');
     // 同一 atMs 的后续快照不重复弹 toast
     app.el('#toast').classList.remove('show');
     app.push({}, snap);
@@ -4175,6 +4196,8 @@ describe('v1.0.13 页面：测试面板与最近判定', () => {
       imuAgeMs: 40,
       expect: 'move',
       expectDeadlineMs: 8000,
+      activity: { key: 'crawling', turn: null, moving: true },
+      verdict: 'ok',
     };
     app.push({}, {
       ...baseSnap,
@@ -4186,7 +4209,12 @@ describe('v1.0.13 页面：测试面板与最近判定', () => {
     });
     expect(app.el('#testPanel').classList.contains('hidden')).toBe(false);
     expect(app.el('#testModePill').classList.contains('hidden')).toBe(false);
-    expect(app.el('#tpSensorVal').textContent).toBe('在线 · 数据间隔 40 ms · 磁精度 3/3');
+    expect(app.el('#tpSensorVal').textContent).toBe('在线');
+    expect(app.el('#tpSensorDetail').textContent).toBe('数据间隔 40 ms · 磁精度 3/3');
+    expect(app.el('#tpActivityVal').textContent).toBe('趴着在爬');
+    expect(app.el('#tpRequireVal').textContent).toBe('前进（剩 3.0 秒）');
+    expect(app.el('#tpVerdictBadge').textContent).toBe('✓ 符合');
+    expect(app.el('#tpVerdictBadge').getAttribute('data-tone')).toBe('ok');
     expect(app.el('#tpSensorLight').getAttribute('data-tone')).toBe('ok');
     expect(app.el('#tpCalibVal').textContent).toBe('已校准');
     expect(app.el('#tpMotionVal').textContent).toContain('在动');
@@ -4209,7 +4237,8 @@ describe('v1.0.13 页面：测试面板与最近判定', () => {
       magAccuracy: 1,
       prompt: { key: 'violation', seq: 3 },
       lastViolation: {
-        reason: 'not-stopped', label: '未停止', message: '未停止：加速度波动 0.02/0.15m/s²，角速度 0.2/20.0°/s',
+        reason: 'not-stopped', label: '未停止', message: '要求停下别动，实际还在动',
+        want: '停下别动', actual: '还在动', detail: '加速度波动 0.02/0.15m/s²，角速度 0.2/20.0°/s',
         atMs: 4500, cmd: null, level: 1, voltage: 10, durationMs: 1000, test: true,
       },
       judge: {
@@ -4218,6 +4247,8 @@ describe('v1.0.13 页面：测试面板与最近判定', () => {
         motion: { moving: false, accelStd: 0.02, accelLimit: 0.15, gyroMean: 0.2, gyroLimit: 20.2 },
         expect: 'stop',
         expectDeadlineMs: 5500,
+        activity: { key: 'still', turn: null, moving: false },
+        verdict: 'ok',
       },
     });
     expect(app.el('#tpSensorLight').getAttribute('data-tone')).toBe('warn');
@@ -4225,7 +4256,753 @@ describe('v1.0.13 页面：测试面板与最近判定', () => {
     expect(app.el('#tpHeadingSub').textContent).toContain('磁场受干扰或未校准');
     expect(app.el('#tpHeadingSub').classList.contains('hidden')).toBe(false);
     expect(app.el('#tpExpectVal').textContent).toContain('已停下：缓冲结束后要保持静止');
-    expect(app.el('#promptText').textContent).toBe('违规（测试，未电击） · 未停止');
+    expect(app.el('#tpActivityVal').textContent).toBe('趴着不动');
+    expect(app.el('#tpRequireVal').textContent).toBe('停下别动');
+    expect(app.el('#tpVerdictBadge').textContent).toBe('✓ 符合');
+    expect(app.el('#promptText').textContent).toBe('违规（测试，未电击） · 要求停下别动，实际还在动');
     expect(app.el('#lastViolationMeta').textContent).toBe('0 秒前 · 未停止 · 测试模式 未电击');
+  });
+});
+
+describe('v1.0.14 违规原因（要求 / 实际）', () => {
+  test('no-start 前进/后退：要求当前指令，实际没动；detail 保留数字说明', () => {
+    const fwd = calibrated();
+    fwd.action('press', { cmd: 'forward' }, 3500);
+    stepLoop(fwd, 3550, 6600, () => still(), { refill: { cmd: 'forward', nextAt: 3900 } });
+    let lv = fwd.snapshot().lastViolation;
+    expect(lv).toMatchObject({
+      reason: 'no-start', label: '未起步', want: '前进', actual: '没动', message: '要求前进，实际没动',
+    });
+    expect(lv.detail).toContain('加速度波动');
+    expect(lv.detail).toContain('角速度');
+    expect(lv.detail).toContain('m/s²');
+    const back = calibrated();
+    back.action('press', { cmd: 'backward' }, 3500);
+    stepLoop(back, 3550, 6600, () => still(), { refill: { cmd: 'backward', nextAt: 3900 } });
+    lv = back.snapshot().lastViolation;
+    expect(lv).toMatchObject({
+      reason: 'no-start', want: '后退', actual: '没动', message: '要求后退，实际没动',
+    });
+  });
+
+  test('no-move 与 not-stopped：要求一直动/停下别动，实际中途停了/还在动', () => {
+    const movingCore = calibrated({ reactionSec: 1 });
+    movingCore.action('press', { cmd: 'forward' }, 3500);
+    stepLoop(movingCore, 3550, 4600, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
+    stepLoop(movingCore, 4650, 7600, () => still(), { refill: { cmd: 'forward', nextAt: 4650 } });
+    let lv = movingCore.snapshot().lastViolation;
+    expect(lv).toMatchObject({
+      reason: 'no-move', label: '未继续移动', want: '一直前进', actual: '中途停了',
+      message: '要求一直前进，实际中途停了',
+    });
+    expect(lv.detail).toContain('加速度波动');
+    const stopCore = calibrated({ stopGraceSec: 1.5 });
+    stopCore.action('press', { cmd: 'forward' }, 3500);
+    stepLoop(stopCore, 3550, 6000, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
+    stopCore.action('release', { cmd: 'forward' }, 6050);
+    stepLoop(stopCore, 6100, 8200, (t) => crawling(t));
+    lv = stopCore.snapshot().lastViolation;
+    expect(lv).toMatchObject({
+      reason: 'not-stopped', label: '未停止', want: '停下别动', actual: '还在动',
+      message: '要求停下别动，实际还在动',
+    });
+    expect(lv.detail).toContain('角速度');
+  });
+
+  test('off-heading 与 turn-timeout：偏差/转角和容差/目标一眼看懂', () => {
+    const head = calibrated();
+    head.action('press', { cmd: 'forward' }, 3500);
+    stepLoop(head, 3550, 6500, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
+    stepLoop(head, 6550, 8600, (t) => crawling(t, { deg: (t - 6500) * 0.03 }), {
+      refill: { cmd: 'forward', nextAt: 6900 },
+    });
+    let lv = head.snapshot().lastViolation;
+    expect(lv).toMatchObject({
+      reason: 'off-heading', label: '朝向偏离', want: '直着前进（偏差 ≤ 35°）',
+    });
+    expect(lv.actual).toMatch(/^偏了 [\d.]+°$/);
+    expect(lv.message).toBe(`要求${lv.want}，实际${lv.actual}`);
+    expect(lv.detail).toContain('超过容差 35.0°');
+    const turn = calibrated();
+    turn.action('press', { cmd: 'left' }, 3500);
+    turn.action('release', { cmd: 'left' }, 3900);
+    stepLoop(turn, 3950, 6600, () => still());
+    lv = turn.snapshot().lastViolation;
+    expect(lv).toMatchObject({
+      reason: 'turn-timeout', label: '转向不足', want: '左转 20°', actual: '只转了 0°',
+      message: '要求左转 20°，实际只转了 0°',
+    });
+    expect(lv.detail).toBe('转向不足 0.0/20.0°');
+  });
+});
+
+describe('v1.0.14 违规原因（姿态与附加规则）', () => {
+  test('posture-timeout：立起来/爬下分别给出要求倾角与实际倾角', () => {
+    const stand = calibrated({ postureSec: 2 });
+    stand.action('press', { cmd: 'stand' }, 3500);
+    stepTilted(stand, 3550, 5700, () => tiltedSample(5));
+    let lv = stand.snapshot().lastViolation;
+    expect(lv).toMatchObject({
+      reason: 'posture-timeout', label: '起趴超时',
+      want: '立起来（倾角 ≥ 55°）', actual: '还没立起来，倾角 5°',
+      message: '要求立起来（倾角 ≥ 55°），实际还没立起来，倾角 5°',
+    });
+    expect(lv.detail).toContain('起趴超时，倾角 5.0°/判定角 55.0°');
+    const prone = calibrated({ postureSec: 2 });
+    prone.action('press', { cmd: 'stand' }, 3100);
+    stepTilted(prone, 3150, 4000, (t) => tiltedSample(Math.min(70, (t - 3100) * 0.1)));
+    expect(prone.snapshot().posture).toBe('standing');
+    prone.action('press', { cmd: 'prone' }, 4100);
+    stepTilted(prone, 4150, 6400, () => tiltedSample(40));
+    lv = prone.snapshot().lastViolation;
+    expect(lv).toMatchObject({
+      reason: 'posture-timeout', label: '起趴超时',
+      want: '爬下（倾角 ≤ 25°）', actual: '还没趴下，倾角 40°',
+      message: '要求爬下（倾角 ≤ 25°），实际还没趴下，倾角 40°',
+    });
+    expect(lv.detail).toContain('判定角 25.0°');
+  });
+
+  test('posture-broken：趴姿抬起来/直立趴下去分别说明', () => {
+    const proneCore = calibrated({ reactionSec: 3 });
+    stepTilted(proneCore, 3500, 3600, () => tiltedSample(52));
+    let lv = proneCore.snapshot().lastViolation;
+    expect(lv).toMatchObject({ reason: 'posture-broken', label: '姿态失守', want: '保持趴姿' });
+    expect(lv.actual).toMatch(/^身体抬起来了，倾角 [\d.]+°$/);
+    expect(lv.message).toBe(`要求${lv.want}，实际${lv.actual}`);
+    expect(lv.detail).toContain('姿态失守，倾角');
+    const standCore = calibrated();
+    standCore.action('press', { cmd: 'stand' }, 3500);
+    stepTilted(standCore, 3550, 5000, (t) => tiltedSample(Math.min(70, (t - 3500) * 0.1)));
+    expect(standCore.snapshot().posture).toBe('standing');
+    stepTilted(standCore, 5050, 5300, () => tiltedSample(20));
+    lv = standCore.snapshot().lastViolation;
+    expect(lv).toMatchObject({ reason: 'posture-broken', label: '姿态失守', want: '保持直立' });
+    expect(lv.actual).toMatch(/^趴下去了，倾角 [\d.]+°$/);
+    expect(lv.message).toBe(`要求${lv.want}，实际${lv.actual}`);
+  });
+
+  test('pelvic 与 edging：要求压力阈值，实际当前压力', () => {
+    const pelvicCore = calibrated({ addonMode: 1, pelvicDelta: 3, pelvicGraceSec: 0.5 }, { pressure: 10 });
+    stepLoop(pelvicCore, 3050, 3800, () => still({ pressure: 8 }));
+    let lv = pelvicCore.snapshot().lastViolation;
+    expect(lv).toMatchObject({
+      reason: 'pelvic', label: '提肛压力不足',
+      want: '提肛压力 ≥ 13.0 kPa', actual: '8.0 kPa',
+      message: '要求提肛压力 ≥ 13.0 kPa，实际8.0 kPa',
+    });
+    expect(lv.detail).toBe('提肛压力不足 8.0/13.0kPa');
+    const edgeCore = calibrated({ addonMode: 2, edgingMid: 8, edgingCritical: 15 }, { pressure: 5 });
+    stepLoop(edgeCore, 3050, 3200, () => still({ pressure: 16 }));
+    lv = edgeCore.snapshot().lastViolation;
+    expect(lv).toMatchObject({
+      reason: 'edging', label: '寸止压力超临界',
+      want: '压力低于 15.0 kPa', actual: '16.0 kPa',
+      message: '要求压力低于 15.0 kPa，实际16.0 kPa',
+    });
+    expect(lv.detail).toBe('寸止压力 16.0kPa 达到临界 15.0kPa');
+  });
+});
+
+describe('v1.0.14 状态估计（activity）与结论（verdict）', () => {
+  test('activity：still/crawling/turning(left/right)/rising/standing/calibrating/offline，turnInvert 与低置信度', () => {
+    const fresh = new RcCarCore();
+    expect(fresh.snapshot().judge.activity).toEqual({ key: 'offline', turn: null, moving: false });
+    expect(fresh.snapshot().judge.verdict).toBeNull();
+
+    const calib = new RcCarCore({ params: { calibCountdownSec: 0 } });
+    calib.start(0);
+    calib.action('recalibrate', {}, 0);
+    calib.step({ nowMs: 50, events: imuEvents(still()) });
+    expect(calib.snapshot().judge.activity).toEqual({ key: 'calibrating', turn: null, moving: false });
+    expect(calib.snapshot().judge.verdict).toBe('ok');
+    calib.step({ nowMs: 100, events: imuEvents(crawling(100)) });
+    expect(calib.snapshot().judge.activity).toEqual({ key: 'calibrating', turn: null, moving: true });
+    expect(calib.snapshot().judge.verdict).toBe('bad');
+
+    const core = calibrated();
+    expect(core.snapshot().judge.activity).toEqual({ key: 'still', turn: null, moving: false });
+    core.action('press', { cmd: 'forward' }, 3100);
+    const runs = stepLoop(core, 3150, 3500, (t) => crawling(t));
+    expect(runs[runs.length - 1].result.snapshot.judge.activity)
+      .toEqual({ key: 'crawling', turn: null, moving: true });
+    core.action('release', { cmd: 'forward' }, 3550);
+    core.action('press', { cmd: 'left' }, 3600);
+    const leftRuns = stepLoop(core, 3650, 4700, (t) => still({ deg: (t - 3650) * 0.02 }));
+    let snap = leftRuns[leftRuns.length - 1].result.snapshot;
+    expect(snap.judge.activity).toMatchObject({ key: 'turning', turn: 'left' });
+    expect(snap.judge.verdict).toBe('ok');
+    core.action('release', { cmd: 'left' }, 4750);
+    core.action('press', { cmd: 'right' }, 4800);
+    const rightRuns = stepLoop(core, 4850, 5900, (t) => still({ deg: 10.5 - (t - 4850) * 0.01 }));
+    snap = rightRuns[rightRuns.length - 1].result.snapshot;
+    expect(snap.judge.activity).toMatchObject({ key: 'turning', turn: 'right' });
+
+    const postureCore = calibrated();
+    postureCore.action('press', { cmd: 'stand' }, 3100);
+    let pRuns = stepTilted(postureCore, 3150, 3500, () => tiltedSample(40));
+    expect(pRuns[pRuns.length - 1].result.snapshot.judge.activity.key).toBe('rising');
+    pRuns = stepTilted(postureCore, 3550, 4300, (t) => tiltedSample(Math.min(70, 40 + (t - 3500) * 0.08)));
+    snap = pRuns[pRuns.length - 1].result.snapshot;
+    expect(snap.posture).toBe('standing');
+    expect(snap.judge.activity.key).toBe('standing');
+
+    const inv = calibrated({ turnInvert: true });
+    inv.action('press', { cmd: 'right' }, 3100);
+    const invRuns = stepLoop(inv, 3150, 4200, (t) => still({ deg: (t - 3150) * 0.02 }));
+    snap = invRuns[invRuns.length - 1].result.snapshot;
+    expect(snap.judge.activity).toMatchObject({ key: 'turning', turn: 'right' });
+    expect(snap.judge.verdict).toBe('ok');
+
+    const low = calibrated();
+    low.step({ nowMs: 3050, events: [prop('mag_accuracy', 0)] });
+    low.action('press', { cmd: 'left' }, 3100);
+    let lowSnap = null;
+    for (let t = 3150; t <= 4200; t += 50) {
+      lowSnap = low.step({
+        nowMs: t,
+        events: [...imuEvents(still({ deg: (t - 3150) * 0.01 })), prop('mag_accuracy', 0)],
+      }).snapshot;
+    }
+    expect(lowSnap.judge.heading.confidence).toBe('low');
+    expect(lowSnap.judge.activity.key).not.toBe('turning');
+
+    const offlineCore = calibrated();
+    stepLoop(offlineCore, 3050, 5200, () => null);
+    snap = offlineCore.snapshot();
+    expect(snap.judge.activity).toEqual({ key: 'offline', turn: null, moving: false });
+    expect(snap.judge.verdict).toBeNull();
+  });
+
+  test('verdict：move/turn/stand/prone/stop 的 ok、bad、wait', () => {
+    const move = calibrated();
+    move.action('press', { cmd: 'forward' }, 3100);
+    move.step({ nowMs: 3150, events: imuEvents(still()) });
+    expect(move.snapshot().judge.verdict).toBe('wait');
+    const moveRuns = stepLoop(move, 3200, 3500, (t) => crawling(t));
+    expect(moveRuns[moveRuns.length - 1].result.snapshot.judge.verdict).toBe('ok');
+
+    const turn = calibrated();
+    turn.action('press', { cmd: 'left' }, 3100);
+    const early = stepLoop(turn, 3150, 3300, (t) => still({ deg: (t - 3150) * 0.01 }));
+    expect(early[early.length - 1].result.snapshot.judge.verdict).toBe('wait');
+    const wrong = stepLoop(turn, 3350, 4500, (t) => still({ deg: 1.5 - (t - 3350) * 0.01 }));
+    expect(wrong[wrong.length - 1].result.snapshot.judge.activity.turn).toBe('right');
+    expect(wrong[wrong.length - 1].result.snapshot.judge.verdict).toBe('wait');
+
+    const stand = calibrated();
+    stand.action('press', { cmd: 'stand' }, 3100);
+    expect(stand.snapshot().judge.verdict).toBe('bad');
+    const rising = stepTilted(stand, 3150, 3500, () => tiltedSample(40));
+    expect(rising[rising.length - 1].result.snapshot.judge.verdict).toBe('wait');
+    stepTilted(stand, 3550, 4300, (t) => tiltedSample(Math.min(70, 40 + (t - 3500) * 0.08)));
+    expect(stand.snapshot().posture).toBe('standing');
+    stand.action('press', { cmd: 'prone' }, 4400);
+    expect(stand.snapshot().judge.expect).toBe('prone');
+    expect(stand.snapshot().judge.verdict).toBe('bad');
+    stand.action('press', { cmd: 'stand' }, 4450);
+    expect(stand.snapshot().judge.expect).toBe('stand');
+    expect(stand.snapshot().judge.verdict).toBe('ok');
+
+    stand.action('press', { cmd: 'prone' }, 4500);
+    expect(stand.snapshot().judge.expect).toBe('prone');
+    expect(stand.snapshot().judge.verdict).toBe('bad');
+    const down = stepTilted(stand, 4550, 4700, () => tiltedSample(40));
+    expect(down[down.length - 1].result.snapshot.judge.verdict).toBe('wait');
+    stepTilted(stand, 4750, 5500, () => tiltedSample(10));
+    expect(stand.snapshot().posture).toBe('prone');
+    stand.action('press', { cmd: 'stand' }, 5600);
+    expect(stand.snapshot().judge.expect).toBe('stand');
+    expect(stand.snapshot().judge.verdict).toBe('bad');
+    stand.action('press', { cmd: 'prone' }, 5650);
+    expect(stand.snapshot().judge.expect).toBe('prone');
+    expect(stand.snapshot().judge.verdict).toBe('ok');
+
+    const stop = calibrated({ stopGraceSec: 1.5 });
+    stop.action('press', { cmd: 'forward' }, 3100);
+    stepLoop(stop, 3150, 4800, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3500 } });
+    stop.action('release', { cmd: 'forward' }, 4850);
+    const badStop = stepLoop(stop, 4900, 5400, (t) => crawling(t));
+    expect(badStop[badStop.length - 1].result.snapshot.judge.expect).toBe('stop');
+    expect(badStop[badStop.length - 1].result.snapshot.judge.verdict).toBe('bad');
+    const okStop = calibrated();
+    expect(okStop.snapshot().judge.expect).toBe('stop');
+    expect(okStop.snapshot().judge.verdict).toBe('ok');
+
+    // 待命趴姿时擅自抬起来：游戏会判姿态失守，面板也必须显示不符合
+    const idleUp = calibrated();
+    const up = stepTilted(idleUp, 3100, 3400, () => tiltedSample(65));
+    const upSnap = up[up.length - 1].result.snapshot;
+    expect(upSnap.judge.activity.key).toBe('standing');
+    expect(upSnap.judge.verdict).toBe('bad');
+  });
+});
+
+describe('v1.0.14 判定一致性修复（测试面板只读）', () => {
+  test('move verdict：反应窗口内没动 wait、真动 ok；原地慢转/偏航/姿态失守都 bad', () => {
+    const start = calibrated();
+    start.action('press', { cmd: 'forward' }, 3100);
+    start.step({ nowMs: 3150, events: imuEvents(still()) });
+    expect(start.snapshot().judge.verdict).toBe('wait');
+    const crawlRuns = stepLoop(start, 3200, 3500, (t) => crawling(t));
+    expect(crawlRuns[crawlRuns.length - 1].result.snapshot.judge.verdict).toBe('ok');
+
+    const spin = calibrated();
+    spin.action('press', { cmd: 'forward' }, 3100);
+    const spinRuns = stepLoop(spin, 3150, 6200, (t) => still({ deg: (t - 3150) * 0.02 }), {
+      refill: { cmd: 'forward', nextAt: 3500 },
+    });
+    const spinSnap = spinRuns[spinRuns.length - 1].result.snapshot;
+    expect(spinSnap.lastViolation.reason).toBe('no-start');
+    expect(spinSnap.judge.motion.moving).toBe(false);
+    expect(spinSnap.judge.verdict).toBe('bad');
+
+    const head = calibrated();
+    head.action('press', { cmd: 'forward' }, 3100);
+    const headRuns = stepLoop(head, 3150, 6100, (t) => crawling(t, { deg: (t - 3150) * 0.03 }), {
+      refill: { cmd: 'forward', nextAt: 3500 },
+    });
+    const beforeDeadline = headRuns.find((row) => row.ts === 6000).result.snapshot;
+    expect(beforeDeadline.judge.motion.moving).toBe(true);
+    expect(beforeDeadline.judge.verdict).toBe('bad');
+    expect(head.snapshot().lastViolation.reason).toBe('off-heading');
+
+    const up = calibrated();
+    up.action('press', { cmd: 'forward' }, 3100);
+    stepLoop(up, 3150, 3600, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3500 } });
+    let upSnap = null;
+    for (let t = 3650; t <= 4000; t += 50) {
+      if (t === 3900) up.action('press', { cmd: 'forward', seq: 1 }, t);
+      upSnap = up.step({ nowMs: t, events: tiltedEvents(tiltedSample(50)) }).snapshot;
+    }
+    expect(upSnap.lastViolation.reason).toBe('posture-broken');
+    expect(upSnap.judge.motion.moving).toBe(true);
+    expect(upSnap.judge.verdict).toBe('bad');
+  });
+
+  test('姿态 verdict 与 _isPostureBroken 阈值一致：临界内 ok、越界 bad；起趴中间 wait', () => {
+    const hold = calibrated();
+    const okRuns = stepTilted(hold, 3100, 3300, () => tiltedSample(44));
+    expect(okRuns[okRuns.length - 1].result.snapshot.judge.verdict).toBe('ok');
+    expect(hold.snapshot().lastViolation).toBeNull();
+
+    const broken = calibrated();
+    const badRuns = stepTilted(broken, 3100, 3300, () => tiltedSample(46));
+    expect(badRuns[badRuns.length - 1].result.snapshot.lastViolation.reason).toBe('posture-broken');
+    expect(badRuns[badRuns.length - 1].result.snapshot.judge.verdict).toBe('bad');
+
+    const stand = calibrated();
+    stand.action('press', { cmd: 'stand' }, 3100);
+    stepTilted(stand, 3150, 5000, (t) => tiltedSample(Math.min(70, (t - 3100) * 0.1)));
+    expect(stand.snapshot().posture).toBe('standing');
+    const stillUp = stepTilted(stand, 5050, 5400, () => tiltedSample(41));
+    expect(stillUp[stillUp.length - 1].result.snapshot.judge.verdict).toBe('ok');
+    const dropped = stepTilted(stand, 5450, 5800, () => tiltedSample(39));
+    const dropSnap = dropped[dropped.length - 1].result.snapshot;
+    expect(dropSnap.lastViolation.reason).toBe('posture-broken');
+    expect(dropSnap.judge.verdict).toBe('bad');
+
+    const rising = calibrated();
+    rising.action('press', { cmd: 'stand' }, 3100);
+    const midRuns = stepTilted(rising, 3150, 3400, () => tiltedSample(40));
+    expect(midRuns[midRuns.length - 1].result.snapshot.judge.verdict).toBe('wait');
+  });
+
+  test('turn verdict 以本窗口累计转角为准：够了 ok、未到 wait、超时不足 bad、低置信度不判', () => {
+    const enough = calibrated();
+    enough.action('press', { cmd: 'left' }, 3100);
+    const okRuns = stepLoop(enough, 3150, 4000, (t) => still({ deg: (t - 3150) * 0.03 }));
+    expect(okRuns[okRuns.length - 1].result.snapshot.judge.verdict).toBe('ok');
+
+    const partial = calibrated();
+    partial.action('press', { cmd: 'left' }, 3100);
+    const waitRuns = stepLoop(partial, 3150, 4000, (t) => still({ deg: (t - 3150) * 0.01 }));
+    expect(waitRuns[waitRuns.length - 1].result.snapshot.judge.verdict).toBe('wait');
+
+    const timeout = calibrated();
+    timeout.action('press', { cmd: 'left' }, 3100);
+    const timeoutRuns = stepLoop(timeout, 3150, 6100, (t) => still({ deg: (t - 3150) * 0.005 }));
+    const timeoutSnap = timeoutRuns[timeoutRuns.length - 1].result.snapshot;
+    expect(timeoutSnap.lastViolation.reason).toBe('turn-timeout');
+    expect(timeoutSnap.judge.verdict).toBe('bad');
+    const afterTimeout = timeout.step({ nowMs: 6150, events: imuEvents(still({ deg: 14.75 })) }).snapshot;
+    expect(afterTimeout.judge.expect).toBe('stop');
+    expect(afterTimeout.judge.verdict).toBe('ok');
+
+    // 暂停时窗口过期仍未转够：保留 TURNING 状态以观察「到了还不够」分支
+    const late = calibrated();
+    late.action('press', { cmd: 'left' }, 3100);
+    late.pause(3150);
+    const lateSnap = late.step({ nowMs: 6200, events: imuEvents(still()) }).snapshot;
+    expect(lateSnap.phase).toBe('TURNING');
+    expect(lateSnap.judge.expect).toBe('turn');
+    expect(lateSnap.judge.verdict).toBe('bad');
+
+    const low = calibrated();
+    low.step({ nowMs: 3050, events: [prop('mag_accuracy', 0)] });
+    low.action('press', { cmd: 'left' }, 3100);
+    let lowSnap = null;
+    for (let t = 3150; t <= 4000; t += 50) {
+      lowSnap = low.step({
+        nowMs: t,
+        events: [...imuEvents(still({ deg: (t - 3150) * 0.03 })), prop('mag_accuracy', 0)],
+      }).snapshot;
+    }
+    expect(lowSnap.judge.heading.confidence).toBe('low');
+    expect(lowSnap.judge.verdict).toBeNull();
+  });
+
+  test('附加规则生效且压力触发违规时 verdict 为 bad（动作本身没问题也一样）', () => {
+    const edge = calibrated({ addonMode: 2, edgingMid: 8, edgingCritical: 15 }, { pressure: 5 });
+    const edgeRuns = stepLoop(edge, 3050, 3200, () => still({ pressure: 16 }));
+    let snap = edgeRuns[edgeRuns.length - 1].result.snapshot;
+    expect(snap.addon.state).toBe('active');
+    expect(snap.lastViolation.reason).toBe('edging');
+    expect(snap.judge.verdict).toBe('bad');
+
+    const middle = calibrated({ addonMode: 2, edgingMid: 8, edgingCritical: 15 }, { pressure: 5 });
+    const midRuns = stepLoop(middle, 3050, 3200, () => still({ pressure: 10 }));
+    snap = midRuns[midRuns.length - 1].result.snapshot;
+    expect(snap.addon.edgingPhase).toBe('MIDDLE');
+    expect(snap.judge.verdict).toBe('ok');
+
+    const pelvic = calibrated({ addonMode: 1, pelvicDelta: 3, pelvicGraceSec: 2 }, { pressure: 10 });
+    const lowRuns = stepLoop(pelvic, 3050, 3200, () => still({ pressure: 8 }));
+    expect(lowRuns[lowRuns.length - 1].result.snapshot.judge.verdict).toBe('bad');
+    const enoughRuns = stepLoop(pelvic, 3250, 3400, () => still({ pressure: 14 }));
+    expect(enoughRuns[enoughRuns.length - 1].result.snapshot.judge.verdict).toBe('ok');
+
+    const onlyMove = calibrated({ addonMode: 1, pelvicDelta: 3, pelvicGraceSec: 2, pelvicOnlyMoving: true }, { pressure: 10 });
+    const idleRuns = stepLoop(onlyMove, 3050, 3200, () => still({ pressure: 8 }));
+    expect(idleRuns[idleRuns.length - 1].result.snapshot.judge.verdict).toBe('ok');
+
+    const calib = new RcCarCore({ params: { calibCountdownSec: 0, addonMode: 2, edgingMid: 8, edgingCritical: 15 } });
+    calib.start(0);
+    calib.action('recalibrate', {}, 0);
+    calib.step({ nowMs: 50, events: imuEvents(still({ pressure: 16 })) });
+    snap = calib.snapshot();
+    expect(snap.addon.state).toBe('active');
+    expect(snap.judge.expect).toBe('calibrate');
+    expect(snap.judge.verdict).toBe('ok');
+  });
+
+  test('离线阈值与核心一致（IMU_OFFLINE_MS=2000ms）', () => {
+    const core = calibrated();
+    stepLoop(core, 3050, 4900, () => null);
+    let snap = core.snapshot();
+    expect(snap.judge.imuAgeMs).toBe(1900);
+    expect(snap.sensorOnline).toBe(true);
+    expect(snap.judge.activity.key).not.toBe('offline');
+    expect(snap.judge.verdict).not.toBeNull();
+    stepLoop(core, 4950, 5100, () => null);
+    snap = core.snapshot();
+    expect(snap.judge.imuAgeMs).toBe(2100);
+    expect(snap.sensorOnline).toBe(false);
+    expect(snap.judge.activity).toEqual({ key: 'offline', turn: null, moving: false });
+    expect(snap.judge.verdict).toBeNull();
+  });
+
+  test('违规文案：四舍五入不显得达标；反向转向写明往另一侧转', () => {
+    const almost = calibrated();
+    almost.action('press', { cmd: 'left' }, 3100);
+    stepLoop(almost, 3150, 6100, (t) => still({ deg: ((t - 3150) / (6100 - 3150)) * 19.98 }));
+    let lv = almost.snapshot().lastViolation;
+    expect(lv.reason).toBe('turn-timeout');
+    expect(lv.want).toBe('左转 20°');
+    expect(lv.actual).toBe('只转了 19.98°');
+
+    const reverse = calibrated();
+    reverse.action('press', { cmd: 'left' }, 3100);
+    stepLoop(reverse, 3150, 6100, (t) => still({ deg: -((t - 3150) / (6100 - 3150)) * 30 }));
+    lv = reverse.snapshot().lastViolation;
+    expect(lv.reason).toBe('turn-timeout');
+    expect(lv.actual).toBe('往右转了 30°');
+
+    const drift = calibrated();
+    drift.action('press', { cmd: 'forward' }, 3100);
+    stepLoop(drift, 3150, 6100, (t) => crawling(t, { deg: Math.min(35.02, (t - 3150) * 0.03) }), {
+      refill: { cmd: 'forward', nextAt: 3500 },
+    });
+    lv = drift.snapshot().lastViolation;
+    expect(lv.reason).toBe('off-heading');
+    expect(lv.want).toBe('直着前进（偏差 ≤ 35°）');
+    expect(lv.actual).toBe('偏了 35.02°');
+
+    const stand = calibrated({ postureSec: 2, standAngleDeg: 55 });
+    stand.action('press', { cmd: 'stand' }, 3100);
+    stepTilted(stand, 3150, 5200, () => tiltedSample(54.98));
+    lv = stand.snapshot().lastViolation;
+    expect(lv.reason).toBe('posture-timeout');
+    expect(lv.want).toBe('立起来（倾角 ≥ 55°）');
+    expect(lv.actual).toBe('还没立起来，倾角 54.98°');
+  });
+});
+
+describe('v1.0.14 页面：测试面板重排', () => {
+  const gameJs = fs.readFileSync(path.join(CORE_DIR, 'game.js'), 'utf8');
+  const html = fs.readFileSync(path.join(CORE_DIR, 'index.html'), 'utf8');
+  const vm = require('vm');
+
+  function mount() {
+    const elements = new Map();
+    const sent = [];
+    const docListeners = {};
+    let snapshotCb = null;
+    function makeEl(sel) {
+      if (elements.has(sel)) return elements.get(sel);
+      const classes = new Set();
+      const attrs = {};
+      const listeners = {};
+      const el = {
+        tagName: 'DIV', disabled: false, textContent: '', innerHTML: '', className: '', style: {},
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+        closest: () => ({ setAttribute: () => {} }),
+        appendChild: () => {},
+        classList: {
+          add: (c) => classes.add(c),
+          remove: (c) => classes.delete(c),
+          toggle: (c, on) => {
+            const next = on === undefined ? !classes.has(c) : !!on;
+            if (next) classes.add(c); else classes.delete(c);
+            return next;
+          },
+          contains: (c) => classes.has(c),
+        },
+        addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+        click: () => (listeners.click || []).forEach((fn) => fn({ preventDefault: () => {}, detail: 1 })),
+      };
+      elements.set(sel, el);
+      return el;
+    }
+    const bridge = {
+      mode: 'host',
+      onSnapshot: (cb) => { snapshotCb = cb; },
+      sendAction: (action, payload) => { sent.push({ action, payload }); return Promise.resolve(); },
+      start: () => {},
+    };
+    const t = (zh, vars) => String(zh).replace(/\{(\w+)\}/g, (m, k) => (vars && vars[k] != null ? String(vars[k]) : m));
+    const context = {
+      window: {
+        GameRuntimeBridge: bridge,
+        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        addEventListener: () => {},
+        matchMedia: () => ({ matches: true }),
+      },
+      GameI18n: { t, locale: () => 'zh', apply: () => {} },
+      document: {
+        readyState: 'complete', hidden: false,
+        createElement: () => makeEl('dyn-' + Math.random()),
+        createElementNS: () => makeEl('svg-' + Math.random()),
+        querySelector: (sel) => makeEl(sel),
+        querySelectorAll: () => [],
+        addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+        removeEventListener: () => {},
+      },
+      Audio: function Audio() {
+        return { addEventListener: () => {}, removeEventListener: () => {}, play: () => Promise.resolve(), pause: () => {} };
+      },
+      setInterval: () => 1, clearInterval: () => {}, setTimeout: () => 1, clearTimeout: () => {},
+      Date, Math, Number, String, Object, Array, JSON, console,
+    };
+    context.window.document = context.document;
+    vm.runInNewContext(gameJs, context);
+    return {
+      el: (sel) => makeEl(sel),
+      push: (status, snap) => snapshotCb(status, snap),
+      sent,
+      keyDown: (code, target) => (docListeners.keydown || []).forEach((fn) => fn({
+        code, key: code, repeat: false, target: target || { tagName: 'BODY' }, preventDefault: () => {},
+      })),
+    };
+  }
+
+  const baseSnap = {
+    running: true, ended: false, paused: false, phase: 'STOPPED', posture: 'prone',
+    startedAtMs: 1000, elapsedMs: 4000, voiceEnabled: false, sensorOnline: true,
+    stats: { shocks: 0, violations: 0 }, recentResults: [], lastViolation: null,
+  };
+
+  test('HTML 结构：状态/要求在顶部，细数据默认折叠在 details 里，原 id 与重新校准按钮保留，英文词条齐全', () => {
+    const topIdx = html.indexOf('id="tpActivityVal"');
+    const reqIdx = html.indexOf('id="tpRequireVal"');
+    const detailsIdx = html.indexOf('<details class="tp-details">');
+    const motionIdx = html.indexOf('id="tpMotionVal"');
+    expect(topIdx).toBeGreaterThan(0);
+    expect(reqIdx).toBeGreaterThan(topIdx);
+    expect(detailsIdx).toBeGreaterThan(reqIdx);
+    expect(motionIdx).toBeGreaterThan(detailsIdx);
+    expect(html).not.toContain('<details class="tp-details" open');
+    expect(html).toContain('id="tpVerdictBadge"');
+    expect(html).toContain('id="tpVerdictHint"');
+    expect(html).toContain('id="testRecalBtn"');
+    expect(html).toContain('id="tpSensorDetail"');
+    const registered = [];
+    vm.runInNewContext(fs.readFileSync(path.join(CORE_DIR, 'i18n.js'), 'utf8'), {
+      GameI18n: { register: (dict) => registered.push(dict) },
+    });
+    expect(registered[0].en).toMatchObject({
+      '趴着不动': 'Prone, still',
+      '趴着在爬': 'Prone, crawling',
+      '趴着在左转': 'Prone, turning left',
+      '趴着在右转': 'Prone, turning right',
+      '正在起身或趴下': 'Getting up or getting down',
+      '传感器没数据': 'No sensor data',
+      '✓ 符合': '✓ Matches',
+      '✗ 不符合': "✗ Doesn't match",
+      '… 进行中': '… In progress',
+      '前进（剩 {n} 秒）': 'Forward ({n}s left)',
+      '左转 {deg}°': 'Turn left {deg}°',
+      '方向信号弱，暂不判定': 'Weak heading signal: not judged for now',
+    });
+  });
+
+  test('顶部三行：你现在 / 游戏要求 + 结论徽章 / 传感器+校准；ok、bad、wait 与提示', () => {
+    const app = mount();
+    const baseJudge = {
+      motion: { moving: false, accelStd: 0.02, accelLimit: 0.15, gyroMean: 0.2, gyroLimit: 20.2 },
+      heading: { delta: 0, tolerance: 35, confidence: 'high', reason: '' },
+      posture: { posture: 'prone', tiltDeg: 2, standAngleDeg: 55, proneAngleDeg: 25 },
+      imuAgeMs: 40, expect: 'move', expectDeadlineMs: 8000,
+    };
+    app.push({}, {
+      ...baseSnap, testMode: true, phase: 'MOVING', magAccuracy: 3,
+      command: { cmd: 'forward', held: true, sinceMs: 3000, deadlineMs: 8000, progressDeg: 0, targetDeg: 0, status: 'pending' },
+      judge: { ...baseJudge, activity: { key: 'crawling', turn: null, moving: true }, verdict: 'ok' },
+    });
+    expect(app.el('#tpActivityVal').textContent).toBe('趴着在爬');
+    expect(app.el('#tpActivityLight').getAttribute('data-tone')).toBe('ok');
+    expect(app.el('#tpRequireVal').textContent).toBe('前进（剩 3.0 秒）');
+    expect(app.el('#tpVerdictBadge').textContent).toBe('✓ 符合');
+    expect(app.el('#tpVerdictBadge').getAttribute('data-tone')).toBe('ok');
+    expect(app.el('#tpVerdictHint').classList.contains('hidden')).toBe(true);
+    expect(app.el('#tpSensorVal').textContent).toBe('在线');
+    expect(app.el('#tpCalibVal').textContent).toBe('已校准');
+    expect(app.el('#tpSensorDetail').textContent).toBe('数据间隔 40 ms · 磁精度 3/3');
+
+    app.push({}, {
+      ...baseSnap, testMode: true, phase: 'MOVING', magAccuracy: 3,
+      command: { cmd: 'forward', held: true, sinceMs: 3000, deadlineMs: 8000, progressDeg: 0, targetDeg: 0, status: 'pending' },
+      judge: { ...baseJudge, activity: { key: 'still', turn: null, moving: false }, verdict: 'bad' },
+    });
+    expect(app.el('#tpActivityVal').textContent).toBe('趴着不动');
+    expect(app.el('#tpVerdictBadge').textContent).toBe('✗ 不符合');
+    expect(app.el('#tpVerdictBadge').getAttribute('data-tone')).toBe('bad');
+    expect(app.el('#tpVerdictHint').textContent).toBe('要动起来');
+    expect(app.el('#tpVerdictHint').classList.contains('hidden')).toBe(false);
+
+    app.push({}, {
+      ...baseSnap, testMode: true, phase: 'TURNING', magAccuracy: 3,
+      command: { cmd: 'left', held: true, sinceMs: 3000, deadlineMs: 8000, progressDeg: 10, targetDeg: 20, status: 'pending' },
+      judge: { ...baseJudge, expect: 'turn', activity: { key: 'turning', turn: 'left', moving: false }, verdict: 'ok' },
+    });
+    expect(app.el('#tpActivityVal').textContent).toBe('趴着在左转');
+    expect(app.el('#tpRequireVal').textContent).toBe('左转 20°');
+    expect(app.el('#tpVerdictBadge').textContent).toBe('✓ 符合');
+    app.push({}, {
+      ...baseSnap, testMode: true, phase: 'TURNING', magAccuracy: 3,
+      command: { cmd: 'right', held: true, sinceMs: 3000, deadlineMs: 8000, progressDeg: 0, targetDeg: 20, status: 'pending' },
+      judge: { ...baseJudge, expect: 'turn', activity: { key: 'turning', turn: 'left', moving: false }, verdict: 'bad' },
+    });
+    expect(app.el('#tpRequireVal').textContent).toBe('右转 20°');
+    expect(app.el('#tpVerdictHint').textContent).toBe('要往右转');
+
+    app.push({}, {
+      ...baseSnap, testMode: true, phase: 'POSTURE', magAccuracy: 3,
+      command: { cmd: 'stand', held: false, sinceMs: 3000, deadlineMs: 7000, progressDeg: 30, targetDeg: 55, status: 'pending' },
+      judge: { ...baseJudge, expect: 'stand', activity: { key: 'rising', turn: null, moving: false }, verdict: 'wait' },
+    });
+    expect(app.el('#tpActivityVal').textContent).toBe('正在起身或趴下');
+    expect(app.el('#tpActivityLight').getAttribute('data-tone')).toBe('warn');
+    expect(app.el('#tpRequireVal').textContent).toBe('立起来');
+    expect(app.el('#tpVerdictBadge').textContent).toBe('… 进行中');
+    expect(app.el('#tpVerdictBadge').getAttribute('data-tone')).toBe('warn');
+    expect(app.el('#tpVerdictHint').classList.contains('hidden')).toBe(true);
+  });
+
+  test('offline / calibrate / stop / prone：状态点、要求与提示文案', () => {
+    const app = mount();
+    const baseJudge = {
+      motion: { moving: false, accelStd: 0.02, accelLimit: 0.15, gyroMean: 0.2, gyroLimit: 20.2 },
+      heading: { delta: 0, tolerance: 35, confidence: 'high', reason: '' },
+      posture: { posture: 'prone', tiltDeg: 2, standAngleDeg: 55, proneAngleDeg: 25 },
+      imuAgeMs: null, expect: 'idle', expectDeadlineMs: null,
+      activity: { key: 'offline', turn: null, moving: false }, verdict: null,
+    };
+    app.push({}, { ...baseSnap, testMode: true, sensorOnline: false, judge: baseJudge });
+    expect(app.el('#tpActivityVal').textContent).toBe('传感器没数据');
+    expect(app.el('#tpActivityLight').getAttribute('data-tone')).toBe('bad');
+    expect(app.el('#tpRequireVal').textContent).toBe('保持静止');
+    expect(app.el('#tpVerdictBadge').textContent).toBe('--');
+    expect(app.el('#tpVerdictBadge').getAttribute('data-tone')).toBe('dim');
+    expect(app.el('#tpVerdictHint').classList.contains('hidden')).toBe(true);
+
+    app.push({}, {
+      ...baseSnap, testMode: true, phase: 'CALIBRATING',
+      judge: {
+        ...baseJudge, imuAgeMs: 40, expect: 'calibrate', expectDeadlineMs: 6000,
+        activity: { key: 'calibrating', turn: null, moving: true }, verdict: 'bad',
+      },
+    });
+    expect(app.el('#tpActivityVal').textContent).toBe('校准中');
+    expect(app.el('#tpActivityLight').getAttribute('data-tone')).toBe('warn');
+    expect(app.el('#tpRequireVal').textContent).toBe('校准时别动');
+    expect(app.el('#tpVerdictBadge').textContent).toBe('✗ 不符合');
+    expect(app.el('#tpVerdictHint').textContent).toBe('要停下');
+
+    app.push({}, {
+      ...baseSnap, testMode: true, phase: 'STOPPED',
+      judge: {
+        ...baseJudge, imuAgeMs: 40, expect: 'stop', expectDeadlineMs: 5500,
+        activity: { key: 'crawling', turn: null, moving: true }, verdict: 'bad',
+      },
+    });
+    expect(app.el('#tpRequireVal').textContent).toBe('停下别动');
+    expect(app.el('#tpVerdictHint').textContent).toBe('要停下');
+
+    app.push({}, {
+      ...baseSnap, testMode: true, phase: 'POSTURE',
+      command: { cmd: 'prone', held: false, sinceMs: 3000, deadlineMs: 7000, progressDeg: 30, targetDeg: 25, status: 'pending' },
+      judge: {
+        ...baseJudge, imuAgeMs: 40, expect: 'prone', expectDeadlineMs: 7000,
+        posture: { posture: 'standing', tiltDeg: 70, standAngleDeg: 55, proneAngleDeg: 25 },
+        activity: { key: 'standing', turn: null, moving: false }, verdict: 'bad',
+      },
+    });
+    expect(app.el('#tpActivityVal').textContent).toBe('站着');
+    expect(app.el('#tpRequireVal').textContent).toBe('爬下');
+    expect(app.el('#tpVerdictHint').textContent).toBe('要趴下');
+  });
+
+  test('turn 低置信度：verdict 为 null 时提示方向信号弱、暂不判定', () => {
+    const app = mount();
+    app.push({}, {
+      ...baseSnap, testMode: true, phase: 'TURNING', magAccuracy: 0,
+      command: { cmd: 'left', held: true, sinceMs: 3000, deadlineMs: 6000, progressDeg: 5, targetDeg: 20, status: 'pending' },
+      judge: {
+        motion: { moving: false, accelStd: 0.02, accelLimit: 0.15, gyroMean: 0.2, gyroLimit: 20.2 },
+        heading: { delta: 5, tolerance: 35, confidence: 'low', reason: 'mag' },
+        posture: { posture: 'prone', tiltDeg: 2, standAngleDeg: 55, proneAngleDeg: 25 },
+        imuAgeMs: 40, expect: 'turn', expectDeadlineMs: 6000,
+        activity: { key: 'still', turn: null, moving: false }, verdict: null,
+      },
+    });
+    expect(app.el('#tpVerdictBadge').textContent).toBe('--');
+    expect(app.el('#tpVerdictBadge').getAttribute('data-tone')).toBe('dim');
+    expect(app.el('#tpVerdictHint').classList.contains('hidden')).toBe(false);
+    expect(app.el('#tpVerdictHint').textContent).toBe('方向信号弱，暂不判定');
+  });
+
+  test('空格在 summary/details/button/a 上保留原生行为，不触发手动电击；焦点不在交互元素时仍能电击', () => {
+    const app = mount();
+    const shockCount = () => app.sent.filter((row) => row.action === 'shock').length;
+    app.keyDown('Space', { tagName: 'SUMMARY' });
+    app.keyDown('Space', { tagName: 'DETAILS' });
+    app.keyDown('Space', { tagName: 'BUTTON' });
+    app.keyDown('Space', { tagName: 'A' });
+    app.keyDown('Space', { tagName: 'SPAN', closest: (sel) => (sel.includes('summary') ? { tagName: 'SUMMARY' } : null) });
+    expect(shockCount()).toBe(0);
+    app.keyDown('Space', { tagName: 'BODY' });
+    expect(shockCount()).toBe(1);
   });
 });

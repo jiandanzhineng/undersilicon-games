@@ -14,7 +14,7 @@
 // accel int16×0.00478515625 m/s²，gyro int16×0.0625 °/s，小端十六进制。
 
 const GAME_ID = 'rc-car';
-const VERSION = '1.0.13';
+const VERSION = '1.0.14';
 const TITLE = '遥控车';
 
 const LOG_LIMIT = 20;
@@ -26,6 +26,8 @@ const OFF_HEADING_WINDOW_MIN_MS = 2000; // 朝向偏离滑动窗口下限（反�
 const MAX_HEADING_SAMPLES = 60;     // 约 3 秒 @50ms
 const HOLD_KEEPALIVE_MS = 1200;     // 按住指令重发超时（契约 1200ms）
 const IMU_OFFLINE_MS = 2000;        // IMU 无数据多久视为离线
+const ACTIVITY_TURN_WINDOW_MS = 1000; // 测试面板状态估计：转向看最近 1 秒航向变化
+const ACTIVITY_TURN_DEG = 8;        // 最近 1 秒航向变化达到多少度算在转
 const SENSOR_WAIT_MS = 2000;        // 附加规则开启后等 sensor 数据的额外时长（calibSec 之后）
 const PRESSURE_BASELINE_MS = 1000;  // 校准后才有压力数据时，用这段时长内的样本平均作基线
 const ADDON_NO_SENSOR_MS = 3000;    // 校准结束后多久仍无压力数据 → addon.state = no-sensor
@@ -199,6 +201,30 @@ function parseSavedCalibration(raw) {
 function fmtFixed(value, digits = 1) {
   const n = Number(value);
   return Number.isFinite(n) ? n.toFixed(digits) : '--';
+}
+
+// 违规原因里的角度：整数就不带小数，否则保留 1 位
+function fmtAngleShort(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '--';
+  return String(Math.round(n * 10) / 10);
+}
+
+// 实际角度显示：四舍五入后仍要能看出与要求的大小关系（under=不足，over=超出）
+function fmtAngleSide(value, limit, side) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '--';
+  const limitShown = Number(fmtAngleShort(limit));
+  if (!Number.isFinite(limitShown)) return fmtAngleShort(n);
+  let text = fmtAngleShort(n);
+  for (let decimals = 2; decimals <= 6; decimals += 1) {
+    const shown = Number(text);
+    const ok = side === 'under' ? shown < limitShown : shown > limitShown;
+    if (ok) break;
+    const factor = Math.pow(10, decimals);
+    text = String(Math.round(n * factor) / factor);
+  }
+  return text;
 }
 
 function mean(rows) {
@@ -783,6 +809,45 @@ class RcCarCore {
     return { expect, expectDeadlineMs };
   }
 
+  // 测试面板状态估计：只读，判断「你现在在干啥」；不参与任何判定
+  _judgeActivity(nowMs, motion, imuAgeMs) {
+    const rt = this.rt;
+    const cfg = this.cfg;
+    const moving = !!motion.moving;
+    if (imuAgeMs == null || imuAgeMs > IMU_OFFLINE_MS) {
+      return { key: 'offline', turn: null, moving: false };
+    }
+    if (rt.phase === PHASE.WAIT_CALIB || rt.phase === PHASE.COUNTDOWN || rt.phase === PHASE.CALIBRATING) {
+      return { key: 'calibrating', turn: null, moving };
+    }
+    const tilt = this._tiltDeg();
+    if (tilt > cfg.proneAngleDeg && tilt < cfg.standAngleDeg) {
+      return { key: 'rising', turn: null, moving };
+    }
+    if (rt.posture === POSTURE.STANDING || tilt >= cfg.standAngleDeg) {
+      return { key: 'standing', turn: null, moving };
+    }
+    if (this._headingConfidence() === 'high') {
+      const cutoff = nowMs - ACTIVITY_TURN_WINDOW_MS;
+      let first = null;
+      let last = null;
+      for (const row of rt.headingSamples) {
+        if (row.ts < cutoff || row.ts > nowMs) continue;
+        if (!first) first = row;
+        last = row;
+      }
+      if (first && last && last !== first) {
+        const sign = cfg.turnInvert ? -1 : 1;
+        const delta = sign * (last.raw - first.raw);
+        if (Math.abs(delta) >= ACTIVITY_TURN_DEG) {
+          return { key: 'turning', turn: delta > 0 ? 'left' : 'right', moving };
+        }
+      }
+    }
+    if (moving) return { key: 'crawling', turn: null, moving };
+    return { key: 'still', turn: null, moving };
+  }
+
   // 测试面板用：汇总当前判定相关的实时量（复用现有函数，不参与判定）
   _judgeSnapshot(nowMs, motion) {
     const rt = this.rt;
@@ -798,6 +863,8 @@ class RcCarCore {
     const imuAgeMs = rt.hasImu && Number.isFinite(rt.lastImuFrameAtMs)
       ? Math.max(0, Math.round(nowMs - rt.lastImuFrameAtMs))
       : null;
+    const activity = this._judgeActivity(nowMs, motion, imuAgeMs);
+    const verdict = this._judgeVerdict(nowMs, activity, expectInfo);
     return {
       motion: {
         moving: !!motion.moving,
@@ -821,7 +888,96 @@ class RcCarCore {
       imuAgeMs,
       expect: expectInfo.expect,
       expectDeadlineMs: expectInfo.expectDeadlineMs,
+      activity,
+      verdict,
     };
+  }
+
+  // 测试面板用：当前姿态是否仍在失守阈值内（阈值与 _isPostureBroken 一致，只读）
+  _postureHeld() {
+    const rt = this.rt;
+    const hasQuatTilt = !!(rt.quatGravity && rt.baseline.quatGravity);
+    const hasAccelTilt = !!(rt.gravity && rt.baseline.gravity);
+    if (!hasQuatTilt && !hasAccelTilt) return true;
+    const tilt = this._tiltDeg();
+    if (tilt > RECALIB_TILT_DEG) return true;
+    if (rt.posture === POSTURE.STANDING) {
+      return tilt >= Math.max(this.cfg.proneAngleDeg + 10, this.cfg.standAngleDeg - 15);
+    }
+    if (rt.posture === POSTURE.PRONE) {
+      return tilt <= Math.min(this.cfg.standAngleDeg - 10, this.cfg.proneAngleDeg + 20);
+    }
+    return true;
+  }
+
+  // 测试面板用：附加规则当前是否会判违规（只读，条件与 _updatePelvic/_updateEdging 一致）
+  _addonViolating() {
+    const rt = this.rt;
+    if (!rt.running || rt.ended) return false;
+    if (!rt.sensorOnline || this._inCalibrationFlow() || this._isCalibTiltOver()) return false;
+    if (this._addonState() !== 'active') return false;
+    if (this.cfg.addonMode === 1) {
+      const target = this._pelvicTarget();
+      if (target == null || rt.pressure == null) return false;
+      const eligible = !this.cfg.pelvicOnlyMoving
+        || rt.phase === PHASE.MOVING
+        || rt.phase === PHASE.TURNING;
+      return eligible && rt.pressure < target;
+    }
+    if (this.cfg.addonMode === 2) {
+      return rt.pressure != null && this._edgingPhaseFor(rt.pressure) === 'EDGING';
+    }
+    return false;
+  }
+
+  // 测试面板结论：当前 activity 是否符合 expect；只读，不参与任何判定
+  _judgeVerdict(nowMs, activity, expectInfo) {
+    const rt = this.rt;
+    const expect = expectInfo.expect;
+    if (!activity || activity.key === 'offline') return null;
+    const motion = this._motionStats(nowMs);
+    const command = rt.command;
+    let verdict = null;
+    if (expect === 'move') {
+      const evalHeading = command ? this._epochSmoothedHeading(nowMs, command) : 0;
+      const win = command ? this._offHeadingWindowRef(nowMs, command) : null;
+      const offHeading = !!command && this._headingConfidence() === 'high'
+        && Math.abs(evalHeading - win.refHeading) > this.cfg.headingTolerance;
+      if (this._isPostureBroken() || offHeading) verdict = 'bad';
+      else if (motion.moving) verdict = 'ok';
+      else if (command && !command.everMoved && Number.isFinite(command.sinceMs)
+        && nowMs < command.sinceMs + Math.max(0, this.cfg.reactionSec) * 1000) verdict = 'wait';
+      else verdict = 'bad';
+    } else if (expect === 'turn') {
+      if (this._isPostureBroken()) verdict = 'bad';
+      else if (this._headingConfidence() !== 'high') verdict = null;
+      else if (this._commandProgress() >= this._commandTarget()) verdict = 'ok';
+      else if (command && nowMs < command.deadlineMs) verdict = 'wait';
+      else verdict = 'bad';
+    } else if (expect === 'stand') {
+      const tilt = this._tiltDeg();
+      if (tilt >= this.cfg.standAngleDeg) verdict = 'ok';
+      else if (rt.posture === POSTURE.STANDING && !this._postureHeld()) verdict = 'bad';
+      else if (tilt > this.cfg.proneAngleDeg) verdict = 'wait';
+      else verdict = 'bad';
+    } else if (expect === 'prone') {
+      const tilt = this._tiltDeg();
+      if (tilt <= this.cfg.proneAngleDeg) verdict = 'ok';
+      else if (rt.posture === POSTURE.PRONE && !this._postureHeld()) verdict = 'bad';
+      else if (tilt < this.cfg.standAngleDeg) verdict = 'wait';
+      else verdict = 'bad';
+    } else if (expect === 'stop' || expect === 'idle') {
+      const stillMoving = rt.stoppedAtMs > 0
+        ? this._motionStats(nowMs, rt.stoppedAtMs).moving
+        : motion.moving;
+      verdict = (!this._postureHeld() || stillMoving) ? 'bad' : 'ok';
+    } else if (expect === 'calibrate') {
+      verdict = motion.moving ? 'bad' : 'ok';
+    }
+    if (this._addonViolating()) return 'bad';
+    // 本 tick 刚判违规（含 turn-timeout 后指令已结束、off-heading 后重置参考朝向）：不能显示符合
+    if (rt.lastViolation && rt.lastViolation.atMs === nowMs) return 'bad';
+    return verdict;
   }
 
   _applyParams(input, strict) {
@@ -2146,13 +2302,16 @@ class RcCarCore {
       });
       if (testMode) detail.test = true;
       rt.lastViolation = {
-        reason, label: reasonInfo.label, message: reasonInfo.message, atMs: nowMs, cmd,
+        reason, label: reasonInfo.label, message: reasonInfo.message,
+        want: reasonInfo.want, actual: reasonInfo.actual, detail: reasonInfo.detail,
+        atMs: nowMs, cmd,
         level: shock.level, voltage: shock.voltage, durationMs: shock.durationMs,
         test: testMode, merged: true,
       };
       this._pushRecentResult({
         kind: 'violation', atMs: nowMs, cmd, reason,
         label: reasonInfo.label, message: reasonInfo.message,
+        want: reasonInfo.want, actual: reasonInfo.actual, detail: reasonInfo.detail,
         voltage: shock.voltage, test: testMode,
       });
       const mergedMsg = testMode
@@ -2168,12 +2327,15 @@ class RcCarCore {
     const detail = this._violationDetail(reason, reasonInfo, { level, voltage, durationMs, escalated: escalate });
     if (testMode) detail.test = true;
     rt.lastViolation = {
-      reason, label: reasonInfo.label, message: reasonInfo.message, atMs: nowMs, cmd,
-      level, voltage, durationMs, test: testMode,
+      reason, label: reasonInfo.label, message: reasonInfo.message,
+      want: reasonInfo.want, actual: reasonInfo.actual, detail: reasonInfo.detail,
+      atMs: nowMs, cmd, level, voltage, durationMs, test: testMode,
     };
     this._pushRecentResult({
       kind: 'violation', atMs: nowMs, cmd, reason,
-      label: reasonInfo.label, message: reasonInfo.message, voltage, test: testMode,
+      label: reasonInfo.label, message: reasonInfo.message,
+      want: reasonInfo.want, actual: reasonInfo.actual, detail: reasonInfo.detail,
+      voltage, test: testMode,
     });
     if (testMode) {
       this._turnShock = { level, voltage, durationMs };
@@ -2215,9 +2377,14 @@ class RcCarCore {
       const pressure = rt.pressure;
       const baseline = rt.baseline.pressure;
       const target = this._pelvicTarget();
+      const want = `提肛压力 ≥ ${fmtFixed(target, 1)} kPa`;
+      const actual = `${fmtFixed(pressure, 1)} kPa`;
       return {
         label: '提肛压力不足',
-        message: `提肛压力不足 ${fmtFixed(pressure, 1)}/${fmtFixed(target, 1)}kPa`,
+        want,
+        actual,
+        detail: `提肛压力不足 ${fmtFixed(pressure, 1)}/${fmtFixed(target, 1)}kPa`,
+        message: `要求${want}，实际${actual}`,
         extra: {
           pressure: round2(pressure),
           baseline: round2(baseline),
@@ -2231,9 +2398,14 @@ class RcCarCore {
       const pressure = rt.pressure;
       const mid = cfg.edgingMid;
       const critical = Math.max(cfg.edgingCritical, mid + 0.1);
+      const want = `压力低于 ${fmtFixed(critical, 1)} kPa`;
+      const actual = `${fmtFixed(pressure, 1)} kPa`;
       return {
         label: '寸止压力超临界',
-        message: `寸止压力 ${fmtFixed(pressure, 1)}kPa 达到临界 ${fmtFixed(critical, 1)}kPa`,
+        want,
+        actual,
+        detail: `寸止压力 ${fmtFixed(pressure, 1)}kPa 达到临界 ${fmtFixed(critical, 1)}kPa`,
+        message: `要求${want}，实际${actual}`,
         extra: { pressure: round2(pressure), mid: round2(mid), critical: round2(critical) },
       };
     }
@@ -2242,11 +2414,20 @@ class RcCarCore {
         ? this._motionStats(nowMs, rt.stoppedAtMs)
         : this._motionStats(nowMs);
       const label = reason === 'no-start' ? '未起步' : (reason === 'no-move' ? '未继续移动' : '未停止');
+      const cmd = rt.command ? rt.command.cmd : null;
+      const cmdText = CMD_TEXT[cmd] || cmd || '移动';
       const accelLimit = rt.baseline.accelStd + cfg.motionAccelStd;
       const gyroLimit = rt.baseline.gyroMean + cfg.motionGyroDps;
+      let want = '停下别动';
+      let actual = '还在动';
+      if (reason === 'no-start') { want = cmdText; actual = '没动'; }
+      else if (reason === 'no-move') { want = `一直${cmdText}`; actual = '中途停了'; }
       return {
         label,
-        message: `${label}：加速度波动 ${fmtFixed(stats.accelStd, 2)}/${fmtFixed(accelLimit, 2)}m/s²，角速度 ${fmtFixed(stats.gyroMean, 1)}/${fmtFixed(gyroLimit, 1)}°/s`,
+        want,
+        actual,
+        detail: `加速度波动 ${fmtFixed(stats.accelStd, 2)}/${fmtFixed(accelLimit, 2)}m/s²，角速度 ${fmtFixed(stats.gyroMean, 1)}/${fmtFixed(gyroLimit, 1)}°/s`,
+        message: `要求${want}，实际${actual}`,
         extra: {
           accelStd: round2(stats.accelStd),
           gyroMean: round2(stats.gyroMean),
@@ -2280,18 +2461,37 @@ class RcCarCore {
         extra.refSource = info.refSource;
         extra.offHeadingCount = info.offHeadingCount;
       }
+      const cmdText = command ? (CMD_TEXT[command.cmd] || command.cmd) : '前进';
+      const want = `直着${cmdText}（偏差 ≤ ${fmtAngleShort(tolerance)}°）`;
+      const actual = `偏了 ${fmtAngleSide(Math.abs(delta), tolerance, 'over')}°`;
       return {
         label: '朝向偏离',
-        message: `朝向偏离 ${fmtFixed(Math.abs(delta), 1)}° 超过容差 ${fmtFixed(tolerance, 1)}°`,
+        want,
+        actual,
+        detail: `朝向偏离 ${fmtFixed(Math.abs(delta), 1)}° 超过容差 ${fmtFixed(tolerance, 1)}°`,
+        message: `要求${want}，实际${actual}`,
         extra,
       };
     }
     if (reason === 'turn-timeout') {
       const progress = this._commandProgress();
       const target = this._commandTarget();
+      const cmd = rt.command ? rt.command.cmd : null;
+      const cmdText = CMD_TEXT[cmd] || '转向';
+      const want = `${cmdText} ${fmtAngleShort(target)}°`;
+      let actual;
+      if (progress < 0) {
+        const opposite = cmd === 'right' ? '左' : '右';
+        actual = `往${opposite}转了 ${fmtAngleShort(-progress)}°`;
+      } else {
+        actual = `只转了 ${fmtAngleSide(progress, target, 'under')}°`;
+      }
       return {
         label: '转向不足',
-        message: `转向不足 ${fmtFixed(progress, 1)}/${fmtFixed(target, 1)}°`,
+        want,
+        actual,
+        detail: `转向不足 ${fmtFixed(progress, 1)}/${fmtFixed(target, 1)}°`,
+        message: `要求${want}，实际${actual}`,
         extra: { progressDeg: round2(progress), targetDeg: round2(target) },
       };
     }
@@ -2306,13 +2506,33 @@ class RcCarCore {
         threshold = Math.min(cfg.standAngleDeg - 10, cfg.proneAngleDeg + 20);
       }
       const label = reason === 'posture-timeout' ? '起趴超时' : '姿态失守';
+      let want;
+      let actual;
+      if (reason === 'posture-timeout') {
+        const stand = !!(rt.command && rt.command.cmd === 'stand');
+        want = stand
+          ? `立起来（倾角 ≥ ${fmtAngleShort(cfg.standAngleDeg)}°）`
+          : `爬下（倾角 ≤ ${fmtAngleShort(cfg.proneAngleDeg)}°）`;
+        actual = stand
+          ? `还没立起来，倾角 ${fmtAngleSide(tilt, cfg.standAngleDeg, 'under')}°`
+          : `还没趴下，倾角 ${fmtAngleSide(tilt, cfg.proneAngleDeg, 'over')}°`;
+      } else if (rt.posture === POSTURE.STANDING) {
+        want = '保持直立';
+        actual = `趴下去了，倾角 ${fmtAngleShort(tilt)}°`;
+      } else {
+        want = '保持趴姿';
+        actual = `身体抬起来了，倾角 ${fmtAngleShort(tilt)}°`;
+      }
       return {
         label,
-        message: `${label}，倾角 ${fmtFixed(tilt, 1)}°/判定角 ${fmtFixed(threshold, 1)}°`,
+        want,
+        actual,
+        detail: `${label}，倾角 ${fmtFixed(tilt, 1)}°/判定角 ${fmtFixed(threshold, 1)}°`,
+        message: `要求${want}，实际${actual}`,
         extra: { tiltDeg: round2(tilt), thresholdDeg: round2(threshold) },
       };
     }
-    return { label: reason, message: reason, extra: {} };
+    return { label: reason, want: '', actual: '', detail: reason, message: reason, extra: {} };
   }
 
   // ---- 内部：指令 ----
