@@ -659,9 +659,13 @@
     else if (s.phase === 'CALIBRATING') msg = t(s.calibRetries > 0 ? '检测到移动，重新校准' : '校准中');
     else if (s.prompt && PROMPT_TEXT[s.prompt.key]) {
       var testViolation = s.testMode && (s.prompt.key === 'violation' || s.prompt.key === 'edging_peak');
+      var lv = s.lastViolation;
+      var isViolationPrompt = s.prompt.key === 'violation' || s.prompt.key === 'edging_peak';
       if (testViolation) {
-        var lv = s.lastViolation;
-        msg = t('违规（测试，未电击）') + (lv && lv.test && lv.label ? ' · ' + t(lv.label) : '');
+        var testText = lv && lv.test ? (lv.message || lv.label || '') : '';
+        msg = t('违规（测试，未电击）') + (testText ? ' · ' + t(testText) : '');
+      } else if (isViolationPrompt && lv && lv.message) {
+        msg = t(PROMPT_TEXT[s.prompt.key]) + ' · ' + t(lv.message);
       } else {
         msg = t(PROMPT_TEXT[s.prompt.key]);
       }
@@ -894,10 +898,14 @@
       var time = fmtDuration(Math.max(0, (Number(row.atMs) || 0) - start));
       var text = resultText(row);
       if (kind === 'violation' && row.test) text += ' · ' + t('未电击');
+      var detail = kind === 'violation' && row.detail
+        ? '<span class="rr-detail">' + escapeHtml(t(row.detail)) + '</span>'
+        : '';
       return '<li class="rr-item ' + kind + '">'
         + '<span class="rr-time">' + escapeHtml(time) + '</span>'
         + '<span class="rr-kind">' + escapeHtml(kindText) + '</span>'
         + '<span class="rr-text">' + escapeHtml(text) + '</span>'
+        + detail
         + '</li>';
     }).join('');
   }
@@ -923,6 +931,84 @@
   function setVal(id, text) {
     var el = $('#' + id);
     if (el) el.textContent = text;
+  }
+  var ACTIVITY_TEXT = {
+    offline: '传感器没数据',
+    calibrating: '校准中',
+    standing: '站着',
+    rising: '正在起身或趴下',
+    crawling: '趴着在爬',
+    still: '趴着不动'
+  };
+  function testActivityText(activity) {
+    var a = activity || {};
+    var key = a.key || 'offline';
+    if (key === 'turning') return t(a.turn === 'right' ? '趴着在右转' : '趴着在左转');
+    return t(ACTIVITY_TEXT[key] || '传感器没数据');
+  }
+  function testActivityTone(activity) {
+    var key = activity && activity.key;
+    if (key === 'offline') return 'bad';
+    if (key === 'calibrating' || key === 'rising') return 'warn';
+    return 'ok';
+  }
+  function testRequireText(s, j, remainSec) {
+    var expect = j.expect || 'idle';
+    var cmd = s.command || {};
+    if (expect === 'move') {
+      var back = cmd.cmd === 'backward';
+      if (remainSec == null) return t(back ? '后退' : '前进');
+      return t(back ? '后退（剩 {n} 秒）' : '前进（剩 {n} 秒）', { n: fmtNum(remainSec, 1) });
+    }
+    if (expect === 'turn') {
+      var left = cmd.cmd !== 'right';
+      return t(left ? '左转 {deg}°' : '右转 {deg}°', { deg: fmtNum(cmd.targetDeg, 0) });
+    }
+    if (expect === 'stand') return t('立起来');
+    if (expect === 'prone') return t('爬下');
+    if (expect === 'stop') return t('停下别动');
+    if (expect === 'calibrate') return t('校准时别动');
+    return t('保持静止');
+  }
+  function testVerdictInfo(verdict) {
+    if (verdict === 'ok') return { text: t('✓ 符合'), tone: 'ok' };
+    if (verdict === 'bad') return { text: t('✗ 不符合'), tone: 'bad' };
+    if (verdict === 'wait') return { text: t('… 进行中'), tone: 'warn' };
+    return { text: '--', tone: 'dim' };
+  }
+  function testVerdictHint(s, j) {
+    var expect = j.expect || 'idle';
+    var cmd = s.command || {};
+    if (expect === 'move') return t('要动起来');
+    if (expect === 'turn') {
+      if (j.verdict == null && (j.heading || {}).confidence === 'low') return t('方向信号弱，暂不判定');
+      return t(cmd.cmd === 'right' ? '要往右转' : '要往左转');
+    }
+    if (expect === 'stand') return t('要立起来');
+    if (expect === 'prone') return t('要趴下');
+    if (expect === 'stop' || expect === 'idle') {
+      var key = (j.activity || {}).key;
+      if (s.posture === 'prone' && (key === 'standing' || key === 'rising')) return t('要趴回去');
+      if (s.posture === 'standing' && key !== 'standing') return t('要站回去');
+    }
+    if (expect === 'stop' || expect === 'idle' || expect === 'calibrate') return t('要停下');
+    return '';
+  }
+  function renderTestTop(s, j, remainSec) {
+    var activity = j.activity || { key: 'offline' };
+    setTone('tpActivityLight', testActivityTone(activity));
+    setVal('tpActivityVal', testActivityText(activity));
+    setVal('tpRequireVal', testRequireText(s, j, remainSec));
+    var v = testVerdictInfo(j.verdict);
+    setTone('tpVerdictBadge', v.tone);
+    setVal('tpVerdictBadge', v.text);
+    var hintEl = $('#tpVerdictHint');
+    if (hintEl) {
+      var hint = j.verdict === 'bad' || (j.verdict == null && j.expect === 'turn')
+        ? testVerdictHint(s, j) : '';
+      hintEl.textContent = hint;
+      hintEl.classList.toggle('hidden', !hint);
+    }
   }
   function testExpectText(s, j, remainSec) {
     var expect = j.expect || 'idle';
@@ -974,9 +1060,12 @@
     if (!test) return;
     var j = s.judge || {};
     var deadline = j.expectDeadlineMs == null ? null : Number(j.expectDeadlineMs);
-    var remainSec = deadline != null && Number.isFinite(deadline)
-      ? Math.ceil(Math.max(0, deadline - coreNow(s, extraMs || 0)) / 1000)
+    var remainMs = deadline != null && Number.isFinite(deadline)
+      ? Math.max(0, deadline - coreNow(s, extraMs || 0))
       : null;
+    var remainSec = remainMs == null ? null : Math.ceil(remainMs / 1000);
+    var remainSec1 = remainMs == null ? null : Math.round(remainMs / 100) / 10;
+    renderTestTop(s, j, remainSec1);
     renderTestSensor(s);
     renderTestMotion(s, j);
     renderTestPosture(s, j);
@@ -992,15 +1081,16 @@
     var mag = s.magAccuracy;
     var magOk = mag == null ? true : Number(mag) >= 2;
     setTone('tpSensorLight', !online ? 'bad' : ((hasAge && Number(age) > 500) || !magOk ? 'warn' : 'ok'));
-    setVal('tpSensorVal', t(online ? '在线' : '离线')
-      + ' · ' + t('数据间隔') + ' ' + (hasAge ? Math.round(Number(age)) + ' ms' : '--')
-      + ' · ' + t('磁精度') + ' ' + (mag == null ? '--' : String(mag)) + '/3');
+    setVal('tpSensorVal', t(online ? '在线' : '离线'));
     var inCalib = s.phase === 'WAIT_CALIB' || s.phase === 'COUNTDOWN' || s.phase === 'CALIBRATING';
     var calibrated = !!s.running && !s.ended && !inCalib;
     var cal = s.lastCalibration;
     var calTime = cal ? fmtSavedAt(cal.savedAtMs) : '';
     setTone('tpCalibLight', calibrated ? 'ok' : 'warn');
-    setVal('tpCalibVal', calibrated ? t('已校准') + (calTime ? ' · ' + calTime : '') : t('未校准'));
+    setVal('tpCalibVal', calibrated ? t('已校准') : t('未校准'));
+    setVal('tpSensorDetail', t('数据间隔') + ' ' + (hasAge ? Math.round(Number(age)) + ' ms' : '--')
+      + ' · ' + t('磁精度') + ' ' + (mag == null ? '--' : String(mag)) + '/3'
+      + (calTime ? ' · ' + t('上次校准') + ' ' + calTime : ''));
   }
 
   function renderTestMotion(s, j) {
@@ -1450,8 +1540,11 @@
       }
       if (isTyping(e.target)) return;
       if (e.code === 'Space') {
-        // 焦点在按钮上时保留原生激活（Tab 键盘操作）
-        if (e.target && String(e.target.tagName || '').toUpperCase() === 'BUTTON') return;
+        // 焦点在按钮 / 折叠摘要等原生交互元素上时保留原生激活（Tab 键盘操作）
+        var tag = String((e.target && e.target.tagName) || '').toUpperCase();
+        if (tag === 'BUTTON' || tag === 'SUMMARY' || tag === 'A' || tag === 'DETAILS') return;
+        if (e.target && typeof e.target.closest === 'function'
+          && e.target.closest('button, summary, details, a')) return;
         e.preventDefault();
         var btn = $('#shockBtn');
         if (btn && !btn.disabled) send('shock');
