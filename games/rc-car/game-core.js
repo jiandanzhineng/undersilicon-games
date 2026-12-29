@@ -14,7 +14,7 @@
 // accel int16×0.00478515625 m/s²，gyro int16×0.0625 °/s，小端十六进制。
 
 const GAME_ID = 'rc-car';
-const VERSION = '1.0.15';
+const VERSION = '1.0.16';
 const TITLE = '遥控车';
 
 const LOG_LIMIT = 20;
@@ -91,7 +91,7 @@ const CMD_SET = new Set(['forward', 'backward', 'left', 'right', 'stand', 'prone
 // 与 index.html 内联 manifest 的 params 一致（键 / 默认值 / 边界）
 const PARAMS = [
   { key: 'durationMin', type: 'number', default: 15, min: 0, max: 180, step: 1, label: '游戏时长', unit: '分钟', group: 'core', description: '0 表示不限时' },
-  { key: 'reactionSec', type: 'number', default: 3, min: 1, max: 10, step: 0.5, label: '反应时间', unit: '秒', group: 'core', description: '按下后给多久起步；转向窗口长度' },
+  { key: 'reactionSec', type: 'number', default: 3, min: 1, max: 10, step: 0.5, label: '反应时间', unit: '秒', group: 'core', description: '按下后给多久起步；转向窗口长度；也是喊停后允许继续滑行的缓冲' },
   { key: 'turnDeg', type: 'number', default: 20, min: 5, max: 90, step: 1, label: '转向角度', unit: '°', group: 'core', description: '一个窗口内须累计转过的角度' },
   { key: 'calibSec', type: 'number', default: 3, min: 2, max: 10, step: 1, label: '校准时长', unit: '秒', group: 'core', description: '开局保持静止采集基线的时长' },
   { key: 'calibCountdownSec', type: 'number', default: 5, min: 0, max: 15, step: 1, label: '校准倒计时', unit: '秒', group: 'core', description: '点开始校准后，等几秒再开始采集，留时间趴好' },
@@ -100,7 +100,6 @@ const PARAMS = [
   { key: 'motionAccelStd', type: 'number', default: 0.15, min: 0.05, max: 5, step: 0.05, label: '动作加速度阈值', unit: 'm/s²', group: 'difficulty', description: '加速度模长标准差超过基线多少算在动', required: false },
   { key: 'motionGyroDps', type: 'number', default: 20, min: 2, max: 200, step: 1, label: '动作角速度阈值', unit: '°/s', group: 'difficulty', description: '角速度均值超过基线多少算在动', required: false },
   { key: 'headingTolerance', type: 'number', default: 35, min: 10, max: 90, step: 1, label: '朝向容差', unit: '°', group: 'difficulty', description: '前进/后退时允许在短时间窗口内偏离参考朝向的角度（窗口取反应时间与 2 秒的较大值）', required: false },
-  { key: 'stopGraceSec', type: 'number', default: 1.5, min: 0.5, max: 5, step: 0.5, label: '停止缓冲', unit: '秒', group: 'difficulty', description: '喊停后仍允许动的缓冲时间', required: false },
   { key: 'postureSec', type: 'number', default: 4, min: 1, max: 15, step: 0.5, label: '起趴时限', unit: '秒', group: 'difficulty', description: '立起来或爬下口令的完成时限', required: false },
   { key: 'standAngleDeg', type: 'number', default: 55, min: 35, max: 85, step: 1, label: '直立判定角', unit: '°', group: 'difficulty', description: '相对趴姿重力方向夹角达到多少度算站直', required: false },
   { key: 'proneAngleDeg', type: 'number', default: 25, min: 10, max: 45, step: 1, label: '趴下判定角', unit: '°', group: 'difficulty', description: '相对趴姿重力方向夹角回到多少度以内算趴好', required: false },
@@ -496,7 +495,7 @@ class RcCarCore {
       if (rt.command.held) rt.command.lastPressMs = nowMs;
     } else if (rt.phase === PHASE.STOPPED) {
       rt.stoppedAtMs = nowMs;
-      rt.stopCheckAtMs = nowMs + Math.max(0, this.cfg.stopGraceSec) * 1000;
+      rt.stopCheckAtMs = nowMs + Math.max(0, this.cfg.reactionSec) * 1000;
     }
     this._log('info', '已继续', nowMs, {
       event: 'pause',
@@ -815,10 +814,10 @@ class RcCarCore {
         expect = command.cmd === 'stand' ? 'stand' : 'prone';
         expectDeadlineMs = command.deadlineMs || null;
       } else if (phase === PHASE.STOPPED && rt.stoppedAtMs > 0
-        && (rt.lastUpdateTs || 0) < rt.stoppedAtMs + Math.max(0, this.cfg.stopGraceSec) * 1000) {
+        && (rt.lastUpdateTs || 0) < rt.stoppedAtMs + Math.max(0, this.cfg.reactionSec) * 1000) {
         // 刚停下的缓冲期；缓冲过后的持续静止检查算待命（待命也要静止）
         expect = 'stop';
-        expectDeadlineMs = rt.stoppedAtMs + Math.max(0, this.cfg.stopGraceSec) * 1000;
+        expectDeadlineMs = rt.stoppedAtMs + Math.max(0, this.cfg.reactionSec) * 1000;
       }
     }
     return { expect, expectDeadlineMs };
@@ -2035,7 +2034,7 @@ class RcCarCore {
         rt.command.deadlineMs = nowMs + Math.max(0, this.cfg.postureSec) * 1000;
       } else if (rt.phase === PHASE.STOPPED) {
         rt.stoppedAtMs = nowMs;
-        rt.stopCheckAtMs = nowMs + Math.max(0, this.cfg.stopGraceSec) * 1000;
+        rt.stopCheckAtMs = nowMs + Math.max(0, this.cfg.reactionSec) * 1000;
       } else if (rt.phase === PHASE.CALIBRATING && rt.hasImuDropout) {
         // 校准期间断线：恢复后重新采满 calibSec，避免拿断档前的旧样本当基线（开局首包不算断线）
         rt.calibEndMs = nowMs + Math.max(1, this.cfg.calibSec) * 1000;
@@ -2748,7 +2747,7 @@ class RcCarCore {
     const rt = this.rt;
     rt.phase = PHASE.STOPPED;
     rt.stoppedAtMs = nowMs;
-    rt.stopCheckAtMs = nowMs + Math.max(0, this.cfg.stopGraceSec) * 1000;
+    rt.stopCheckAtMs = nowMs + Math.max(0, this.cfg.reactionSec) * 1000;
   }
 
   _onRelease(nowMs, cmd) {

@@ -390,7 +390,7 @@ describe('停止与按住超时', () => {
     core.action('press', { cmd: 'forward' }, 3500);
     stepLoop(core, 3550, 6000, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
     core.action('release', { cmd: 'forward' }, 6050);
-    const runs = stepLoop(core, 6100, 8300, (t) => crawling(t));
+    const runs = stepLoop(core, 6100, 9300, (t) => crawling(t));
     expect(core.snapshot().lastViolation.reason).toBe('not-stopped');
     expect(effectsOf(runs, 'device.shock')).toHaveLength(1);
   });
@@ -651,7 +651,6 @@ describe('参数', () => {
       motionAccelStd: 0.15,
       motionGyroDps: 20,
       headingTolerance: 35,
-      stopGraceSec: 1.5,
       postureSec: 4,
       standAngleDeg: 55,
       proneAngleDeg: 25,
@@ -853,7 +852,7 @@ describe('评审修复', () => {
     core.action('press', { cmd: 'forward' }, 3500);
     stepLoop(core, 3550, 8000, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
     core.action('release', { cmd: 'forward' }, 8050);
-    stepLoop(core, 8100, 10500, (t) => crawling(t));
+    stepLoop(core, 8100, 11200, (t) => crawling(t));
     const snap = core.snapshot();
     expect(snap.lastViolation.reason).toBe('not-stopped');
     expect(snap.stats.completed).toBe(0);
@@ -866,7 +865,7 @@ describe('评审修复', () => {
     core.action('press', { cmd: 'forward' }, 3500);
     stepLoop(core, 3550, 8000, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
     core.action('release', { cmd: 'forward' }, 8050);
-    stepLoop(core, 8100, 11000, () => still());
+    stepLoop(core, 8100, 11200, () => still());
     const snap = core.snapshot();
     expect(snap.stats.completed).toBe(1);
     expect(snap.stats.violations).toBe(0);
@@ -1036,7 +1035,7 @@ describe('v1.0.2 起趴姿态、动作限制与急停', () => {
     });
   });
 
-  test('点按 stand 与 prone：release/keepalive 不取消窗口也不播 cmd_stop，达标即完成并给停止缓冲', () => {
+  test('点按 stand 与 prone：release/keepalive 不取消窗口也不播 cmd_stop，达标即完成并给反应时间缓冲', () => {
     const core = calibrated({ postureSec: 4, standAngleDeg: 55, proneAngleDeg: 25 });
     expect(core.snapshot().posture).toBe('prone');
     expect(core.snapshot().tiltDeg).toBe(0);
@@ -1521,7 +1520,7 @@ describe('v1.0.3 传感器断线与快速切换方向修复', () => {
   });
 
   test('快速切换方向：前进达标后松开并立刻停止再切左转，不误判 not-stopped 违规', () => {
-    const core = calibrated({ reactionSec: 3, stopGraceSec: 1.5, turnDeg: 20 });
+    const core = calibrated({ reactionSec: 3, turnDeg: 20 });
     // 按住前进并爬行超过 reactionSec（触发 judged = true）
     core.action('press', { cmd: 'forward' }, 3500);
     stepLoop(core, 3550, 7000, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
@@ -1548,12 +1547,12 @@ describe('v1.0.3 传感器断线与快速切换方向修复', () => {
     expect(core.snapshot().phase).toBe('STOPPED');
   });
 
-  test('stopGraceSec 小于 1 秒时：松开前进立刻静止，到期结算不被松开前爬行样本污染', () => {
-    const core = calibrated({ reactionSec: 3, stopGraceSec: 0.5 });
+  test('反应时间 1 秒时：松开前进立刻静止，到期结算不被松开前爬行样本污染', () => {
+    const core = calibrated({ reactionSec: 1 });
     core.action('press', { cmd: 'forward' }, 3500);
     stepLoop(core, 3550, 7000, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
     core.action('release', { cmd: 'forward' }, 7050);
-    const runs = stepLoop(core, 7100, 7800, () => still());
+    const runs = stepLoop(core, 7100, 8400, () => still());
     expect(effectsOf(runs, 'device.shock')).toEqual([]);
     expect(core.snapshot().stats.violations).toBe(0);
     expect(core.snapshot().stats.completed).toBe(1);
@@ -1629,7 +1628,7 @@ describe('v1.0.3 传感器断线与快速切换方向修复', () => {
   });
 
   test('前进达标后直接切左转（不经过 release）：中性取代、不误判 not-stopped', () => {
-    const core = calibrated({ reactionSec: 3, stopGraceSec: 1.5, turnDeg: 20 });
+    const core = calibrated({ reactionSec: 3, turnDeg: 20 });
     core.action('press', { cmd: 'forward' }, 3500);
     stepLoop(core, 3550, 7000, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
     expect(core.snapshot().command).toMatchObject({ cmd: 'forward', status: 'ok' });
@@ -2129,11 +2128,11 @@ describe('v1.0.8 诊断日志与传感器健康', () => {
   });
 
   test('not-stopped 违规日志带动作统计 detail', () => {
-    const core = calibrated({ stopGraceSec: 1.5 });
+    const core = calibrated();
     core.action('press', { cmd: 'forward' }, 3500);
     stepLoop(core, 3550, 6000, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
     core.action('release', { cmd: 'forward' }, 6050);
-    const runs = stepLoop(core, 6100, 8200, (t) => crawling(t));
+    const runs = stepLoop(core, 6100, 9300, (t) => crawling(t));
     const logs = violationLogs(runs);
     expect(logs).toHaveLength(1);
     expect(logs[0].message).toBe('不服从（要求停下别动，实际还在动），电击 10V');
@@ -2475,7 +2474,7 @@ describe('v1.0.9 判定通过与状态日志', () => {
     const runs = stepLoop(core, 4750, 6300, () => still());
     const logs = detailLogs(runs, 'judge-pass', { check: 'stop' });
     expect(logs).toHaveLength(1);
-    expect(logs[0].atMs).toBe(6200);
+    expect(logs[0].atMs).toBe(5700);
     expect(logs[0].detail).toMatchObject({
       event: 'judge-pass', check: 'stop', cmd: 'forward',
       accelDelta: 0.15, gyroDelta: 20,
@@ -2552,11 +2551,11 @@ describe('v1.0.9 判定通过与状态日志', () => {
     for (const key of ['accelStd', 'gyroMean', 'heading', 'tiltDeg']) {
       expect(typeof logs[0].detail[key]).toBe('number');
     }
-    // 5000 时状态日志到期，但 nextWakeAtMs 仍只由既有候选决定（4500 结算后下次停止检查 5500）
+    // 5000 时状态日志到期，但 nextWakeAtMs 仍只由既有候选决定（3000 结算后首次停止检查 6000，之后每 1 秒一次）
     for (const ts of [5000, 10000, 15000]) {
       const due = runs.find((run) => run.ts === ts);
       expect(due.result.logs.some((row) => row.detail && row.detail.event === 'state')).toBe(true);
-      expect(due.result.nextWakeAtMs).toBe(ts + 500);
+      expect(due.result.nextWakeAtMs).toBe(ts + 1000);
     }
   });
 
@@ -3071,15 +3070,15 @@ describe('v1.0.11 主动校准、倒计时与基准失效保护', () => {
       && row.detail.reason === 'calib-tilt')).toBe(true);
   });
 
-  test('倾角保护：停止缓冲期内倾角 167° 时按指令被忽略，不经 _resolveStopCheck 误电 not-stopped', () => {
-    const core = calibrated({ reactionSec: 3, stopGraceSec: 1.5, standAngleDeg: 55, proneAngleDeg: 25 });
+  test('倾角保护：反应时间缓冲期内倾角 167° 时按指令被忽略，不经 _resolveStopCheck 误电 not-stopped', () => {
+    const core = calibrated({ reactionSec: 3, standAngleDeg: 55, proneAngleDeg: 25 });
     core.action('press', { cmd: 'forward' }, 3500);
     stepLoop(core, 3550, 6600, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
     expect(core.snapshot().phase).toBe('MOVING');
     core.action('release', { cmd: 'forward' }, 6650);
     expect(core.snapshot().phase).toBe('STOPPED');
     expect(core.rt.pendingCheck).not.toBeNull();
-    // 停止缓冲期内倾角跳到 167°（未满 1 秒），此时按左转/立起来
+    // 反应时间缓冲期内倾角跳到 167°（未满 1 秒），此时按左转/立起来
     stepTilted(core, 6700, 6700, () => tiltedSample(167));
     const pressed = core.action('press', { cmd: 'left' }, 6700);
     expect(pressed.ok).toBe(true);
@@ -3865,14 +3864,14 @@ describe('v1.0.13 测试模式与最近判定', () => {
     core.action('press', { cmd: 'forward' }, 3500);
     stepLoop(core, 3550, 7000, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
     core.action('release', { cmd: 'forward' }, 7050);
-    stepLoop(core, 7100, 9300, () => still());
+    stepLoop(core, 7100, 10300, () => still());
     let snap = core.snapshot();
     expect(snap.recentResults).toHaveLength(1);
     expect(snap.recentResults[0]).toMatchObject({
       kind: 'complete', cmd: 'forward', label: '完成', message: '前进 完成',
     });
-    expect(snap.recentResults[0].atMs).toBeGreaterThanOrEqual(8500);
-    let t = 9350;
+    expect(snap.recentResults[0].atMs).toBeGreaterThanOrEqual(10050);
+    let t = 10350;
     for (let i = 0; i < 5; i += 1) {
       core.action('press', { cmd: 'right' }, t);
       core.action('release', { cmd: 'right' }, t + 50);
@@ -3961,7 +3960,7 @@ describe('v1.0.13 测试模式与最近判定', () => {
     stepLoop(core, 100, CALIB_END_MS, () => still());
     snap = core.snapshot();
     expect(snap.judge.expect).toBe('stop');
-    expect(snap.judge.expectDeadlineMs).toBe(CALIB_END_MS + 1500);
+    expect(snap.judge.expectDeadlineMs).toBe(CALIB_END_MS + 3000);
     expect(snap.judge.motion.accelLimit).toBeCloseTo(0.15, 1);
     expect(snap.judge.motion.gyroLimit).toBeGreaterThanOrEqual(20);
     expect(snap.judge.motion.gyroLimit).toBeLessThan(20.5);
@@ -3978,7 +3977,7 @@ describe('v1.0.13 测试模式与最近判定', () => {
     core.action('release', { cmd: 'forward' }, 3550);
     snap = core.snapshot();
     expect(snap.judge.expect).toBe('stop');
-    expect(snap.judge.expectDeadlineMs).toBe(5050);
+    expect(snap.judge.expectDeadlineMs).toBe(6550);
 
     // 转向：turn + deadline
     core.action('press', { cmd: 'right' }, 5100);
@@ -4271,11 +4270,11 @@ describe('v1.0.14 违规原因（要求 / 实际）', () => {
       message: '要求一直前进，实际中途停了',
     });
     expect(lv.detail).toContain('加速度波动');
-    const stopCore = calibrated({ stopGraceSec: 1.5 });
+    const stopCore = calibrated();
     stopCore.action('press', { cmd: 'forward' }, 3500);
     stepLoop(stopCore, 3550, 6000, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
     stopCore.action('release', { cmd: 'forward' }, 6050);
-    stepLoop(stopCore, 6100, 8200, (t) => crawling(t));
+    stepLoop(stopCore, 6100, 9300, (t) => crawling(t));
     lv = stopCore.snapshot().lastViolation;
     expect(lv).toMatchObject({
       reason: 'not-stopped', label: '未停止', want: '停下别动', actual: '还在动',
@@ -4493,7 +4492,7 @@ describe('v1.0.14 状态估计（activity）与结论（verdict）', () => {
     expect(stand.snapshot().judge.expect).toBe('prone');
     expect(stand.snapshot().judge.verdict).toBe('ok');
 
-    const stop = calibrated({ stopGraceSec: 1.5 });
+    const stop = calibrated();
     stop.action('press', { cmd: 'forward' }, 3100);
     stepLoop(stop, 3150, 4800, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3500 } });
     stop.action('release', { cmd: 'forward' }, 4850);
@@ -4992,7 +4991,7 @@ describe('v1.0.15 开关测试模式不误电击', () => {
     expect(core.snapshot().command).toBeNull();
     return on;
   };
-  test('停止缓冲中切入测试模式自由爬行，退出后不结算旧的停止检查', () => {
+  test('反应时间缓冲中切入测试模式自由爬行，退出后不结算旧的停止检查', () => {
     const core = calibrated();
     core.action('press', { cmd: 'forward' }, 3500);
     stepLoop(core, 3550, 5000, (t) => crawling(t), { refill: { cmd: 'forward', nextAt: 3900 } });
