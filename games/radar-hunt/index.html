@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title data-en="SM Hunt">SM狩猎</title>
+<title data-en="Radar Hunt">雷达追猎</title>
 <script type="application/json" id="game-manifest">
 {
-  "id": "sm-hunt",
-  "title": "SM狩猎",
+  "id": "radar-hunt",
+  "title": "雷达追猎",
   "description": "M 带着跳蛋躲藏，S 在公园里追：距离越近震动越强，进入 120 米电击提醒，S 可用扫描和干扰，M 掌控电击强度、暂停与停止。",
   "howTo": "1. 两人进同一远程房间，M 做执行端并映射跳蛋（必需）、电击设备与自动锁（可选）\n2. M 设置电压上限（最高 36）与震动上限，确认是否开启电击\n3. 开始后进入躲藏期，M 出发、S 原地等\n4. 狩猎期 S 靠距离档、扫描和两种干扰追人；M 靠跳蛋节奏和强度判断远近\n5. M 可随时点【停止】全停；结束后进入集合阶段共享位置",
-  "version": "1.0.4",
-  "releaseNotes": "S 控制端雷达中心新增手机朝向箭头与视锥指示，随手机罗盘实时旋转指向当前朝向。",
+  "version": "1.0.0",
+  "releaseNotes": "首发版本：距离感应震动与电击追逐，支持扫描雷达（含米数刻度、上次扫描保留、手机朝向箭头）、震动/电击干扰、电子围栏、自动锁与设备断连自动重连。",
   "runtime": "host",
   "core": "game-core.js",
   "events": "v2",
@@ -641,10 +641,10 @@
   ],
   "i18n": {
     "en": {
-      "title": "SM Hunt",
+      "title": "Radar Hunt",
       "description": "M hides with a vibrator while S hunts in the park: the closer S gets, the stronger the vibration, with a shock reminder inside 120 m. S has scans and jams; M controls shock voltage, pause and stop.",
       "howTo": "1. Both join the same remote room; M runs the host and maps a vibrator (required), plus optional shock and auto-lock devices\n2. M sets the voltage cap (up to 36) and vibe max, and whether shock is on\n3. After start comes the hide phase: M heads out while S waits\n4. During the hunt S uses distance bands, scans and two jams; M reads distance from vibration rhythm and strength\n5. M can tap Stop at any time to stop everything; after the game the gather phase shares positions",
-      "releaseNotes": "Security fixes: _origin authorization, GPS-loss global stop (10 s threshold, frozen timers, 3 min timeout ends the game and unlocks), no stale-position revival after pause and no auto relock on pause timeout, minimum shock off gap, immediate vibe-max clamp, drift-resistant fence, sanitized S snapshot, scan rejected when history is too new, per-lock battery and unlock confirmation, forced emit on pulse-to-continuous transition.",
+      "releaseNotes": "Initial release: distance-sensing vibration and shock pursuit with scan radar (distance rings, last-scan persistence, phone compass heading), vibe/shock jams, geofence, auto-lock, and seamless device reconnect.",
       "devices": {
         "toy": "Vibrator",
         "shock": "Shock device",
@@ -915,7 +915,6 @@ input[type=range]{width:100%;height:36px;accent-color:var(--danger);background:t
 <div class="shell">
   <header class="top">
     <div class="brand">
-      <b data-en="SM Hunt">SM 狩猎</b>
       <span id="roleBadge">--</span>
     </div>
     <div class="pills">

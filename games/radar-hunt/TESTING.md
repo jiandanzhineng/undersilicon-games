@@ -1,10 +1,10 @@
-# sm-hunt 测试文档
+# radar-hunt 测试文档
 
-- 游戏 ID：sm-hunt
-- 游戏版本：1.0.4
+- 游戏 ID：radar-hunt
+- 游戏版本：1.0.0
 - 所需设备：跳蛋（`strength`，必需）；电击设备（`shock`，可选）；自动锁（`lock`，可选）
 - 平台能力（预留，未接入时用 `game.action pos` 与虚拟事件代替）：本机定位（`selfM` / `selfS` 的 latitude / longitude / accuracy）、本机接近（`near`，平台暂未实现，未收到非 seed 的 `near` 事件时抓到走「待 M 确认」流程）、跑动（`running`，平台暂未提供，跑动保护为实验项、本版不生效）、本机触觉（被扫描/围栏提示）
-- 测试方式：`node --test tests/smHuntCore.test.js`（纯逻辑单测）、虚拟设备 / 双机联调
+- 测试方式：`node --test tests/radarHuntCore.test.js`（纯逻辑单测）、虚拟设备 / 双机联调
 - 时间允许误差：±300ms（核心按 80ms tick、强度渐变 200ms、距离窗口 5 个采样）
 - 运行说明：M = 执行端（Host，跑 `game-core.js` 并连设备），S = 控制端（Remote，只看快照、发 `game.action`）。核心状态全在宿主后端，不在 WebView 里。
 
@@ -43,7 +43,7 @@
 - 快照字段（M 视图）：`phase`、`paused`、`zone`（hunt 期：`silent` / `far` / `mid` / `near` / `veryNear` / `out` / `stale`）、`gpsStale` / `gpsStaleWho` / `gpsStaleTimeout` / `gpsStaleRemainingMs`、`devices`（`toy`/`shock`/`restraint` 各自 `{online, offlineSec}`）/ `anyDeviceOffline` / `deviceReconnectHint`、`locked` / `lockWarning` / `lockNeedsRelock` / `lockUnconfirmed` / `lockBattery` / `locks[]`、`vibStrength`（0..255）、`vibPct`、`shockActive`、`shockVoltage`、`scan.*`、`jamVibe.*`、`jamShock.*`、`fence.*`、`caught.*`（`armed`、`pendingConfirm`、`pendingRemainingMs`、`cooldownRemainingMs`、`near`、`bluetooth`）、`punish.*`、`gather.*`、`distM`（仅集合阶段）、`hasMPos`、`mPos` / `sPos`（集合阶段；出界时只给 `mPos`）、`scanPing`、`fencePing`、`lastError`、`logs`。S 视图（`snapshot('remote')` / remote action 结果）按 P20 脱敏。
 - 设备下行：`device.set-strength{role:'toy',value}`、`device.stop-strength{role:'toy'}`、`device.shock{role:'shock',voltage,durationMs}`、`device.shock-stop{role:'shock'}`、`device.lock{role:'restraint',open}`、`device.stop-all`。
 - 页面：M 视图（待确认抓到卡片「S 说抓到你了」+「确认被抓」/「没抓到」、当前刺激状态、电击开关与 0-36 滑条、震动上限、跑动保护（实验，本版不生效）、暂停、停止、阶段倒计时、设备连接状态行（全部在线 / 重连中：设备名，超过 `deviceReconnectHintSec` 追加「已断开较久，请检查蓝牙」）、设备重连中横幅、GPS/围栏/锁状态与手动【上锁】按钮、GPS 失效倒计时/无胜负横幅）；S 视图（大号距离档、扫描按钮与雷达结果、两种干扰带冷却、抓到（无蓝牙显示「点按后等 M 确认」/待确认显示「等待 M 确认」）、惩罚电击、集合；设备断连时横幅提示「M 设备重连中…」，玩法不受影响）。安全说明：随时点【停止】全停。
-- 定位入口：页面暴露 `window.reportPosition(lat, lon, acc)`（S 端发 `who:'s'`，M 端发 `who:'m'`），以及 `window.SmHunt.getSnapshot()`；页面不调用 `navigator.geolocation`。
+- 定位入口：页面暴露 `window.reportPosition(lat, lon, acc)`（S 端发 `who:'s'`，M 端发 `who:'m'`），以及 `window.RadarHunt.getSnapshot()`；页面不调用 `navigator.geolocation`。
 
 ## 公共准备
 

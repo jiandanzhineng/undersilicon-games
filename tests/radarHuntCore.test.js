@@ -1,5 +1,5 @@
-// SM狩猎分离式核心（games/sm-hunt/game-core.js）单测。
-// 同时兼容 Jest（npm test）与 node --test tests/smHuntCore.test.js。
+// 雷达追猎分离式核心（games/radar-hunt/game-core.js）单测。
+// 同时兼容 Jest（npm test）与 node --test tests/radarHuntCore.test.js。
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const { describe, test } = typeof jest !== 'undefined' ? { describe: global.describe, test: global.test } : require('node:test');
 
 const {
-  SmHuntCore,
+  RadarHuntCore,
   GAME_ID,
   VERSION,
   PARAMS,
@@ -16,7 +16,7 @@ const {
   MAX_VOLTAGE_HARD,
   haversineMeters,
   bearingDeg,
-} = require('../games/sm-hunt/game-core');
+} = require('../games/radar-hunt/game-core');
 const { manifestOf, GAME_I18N } = require('./helpers/games');
 
 const M_PER_DEG = (6371000 * Math.PI) / 180;
@@ -25,7 +25,7 @@ const strengthOf = (pct, maxPct = 100) => Math.round((pct / 100) * (maxPct / 100
 
 class Hunt {
   constructor(params = {}, random = () => 0.5) {
-    this.core = new SmHuntCore({
+    this.core = new RadarHuntCore({
       params: { hideMin: 1, huntMin: 30, ...params },
       random,
     });
@@ -144,7 +144,7 @@ function posEvents(role, lat, lon, acc, seed) {
 
 // ---- 纯函数与 manifest 一致性 ----
 
-describe('sm-hunt 纯函数与元数据', () => {
+describe('radar-hunt 纯函数与元数据', () => {
   test('haversineMeters：同点为 0，纬度 1 度约 111.19km，100 米误差极小', () => {
     assert.equal(haversineMeters(0, 0, 0, 0), 0);
     assert.ok(Math.abs(haversineMeters(0, 0, 1, 0) - 111194.9) < 1);
@@ -160,9 +160,9 @@ describe('sm-hunt 纯函数与元数据', () => {
   });
 
   test('核心与 manifest 版本、设备槽、参数完全对齐且禁止 hidden', () => {
-    const manifest = manifestOf('sm-hunt');
-    assert.equal(GAME_ID, 'sm-hunt');
-    assert.equal(VERSION, '1.0.4');
+    const manifest = manifestOf('radar-hunt');
+    assert.equal(GAME_ID, 'radar-hunt');
+    assert.equal(VERSION, '1.0.0');
     assert.equal(manifest.id, GAME_ID);
     assert.equal(manifest.version, VERSION);
     assert.equal(manifest.runtime, 'host');
@@ -199,10 +199,10 @@ describe('sm-hunt 纯函数与元数据', () => {
   });
 
   test('导出与核心方法契约、snapshot 可序列化', () => {
-    const mod = require('../games/sm-hunt/game-core');
+    const mod = require('../games/radar-hunt/game-core');
     const coreKeys = Object.keys(mod).filter((k) => /Core$/.test(k) && typeof mod[k] === 'function');
-    assert.deepEqual(coreKeys, ['SmHuntCore']);
-    const core = new SmHuntCore({ params: {}, random: () => 0.5 });
+    assert.deepEqual(coreKeys, ['RadarHuntCore']);
+    const core = new RadarHuntCore({ params: {}, random: () => 0.5 });
     for (const m of ['start', 'step', 'snapshot', 'pause', 'resume', 'stop', 'setParams', 'action']) {
       assert.equal(typeof core[m], 'function', m);
     }
@@ -214,7 +214,7 @@ describe('sm-hunt 纯函数与元数据', () => {
   });
 
   test('构造参数宽容：非法回落默认，越界钳制，电压硬上限 36', () => {
-    const core = new SmHuntCore({ params: { hideMin: 'oops', shockVoltage: 99, vibeMaxPct: 500, scanMaxCount: -5 }, random: () => 0.5 });
+    const core = new RadarHuntCore({ params: { hideMin: 'oops', shockVoltage: 99, vibeMaxPct: 500, scanMaxCount: -5 }, random: () => 0.5 });
     assert.equal(core.cfg.hideMin, 3);
     assert.equal(core.cfg.shockVoltage, 36);
     assert.equal(core.cfg.vibeMaxPct, 100);
@@ -1253,7 +1253,7 @@ describe('stop() 与 seed 事件', () => {
   });
 
   test('seed 事件只建基线，不发电击/震动/抓到/出界判定', () => {
-    const core = new SmHuntCore({ params: { hideMin: 1, huntMin: 30, shockEnabled: true } });
+    const core = new RadarHuntCore({ params: { hideMin: 1, huntMin: 30, shockEnabled: true } });
     core.start(0);
     const events = [
       prop('restraint', 'battery', 80, { seed: true }),
@@ -1287,7 +1287,7 @@ describe('stop() 与 seed 事件', () => {
   });
 
   test('位置输入兼容 device-property（selfM/selfS latitude/longitude/accuracy）', () => {
-    const core = new SmHuntCore({ params: { hideMin: 1, huntMin: 30, gpsStaleSec: 60 } });
+    const core = new RadarHuntCore({ params: { hideMin: 1, huntMin: 30, gpsStaleSec: 60 } });
     core.start(0);
     core.step({ nowMs: 80, events: [...posEvents('selfM', 0, 0, 5), ...posEvents('selfS', latFor(160), 0, 5)] });
     for (let t = 1000; t <= 60000; t += 1000) {
@@ -1343,7 +1343,7 @@ describe('action 权限与页面', () => {
   });
 
   test('页面与 i18n：M/S 双视图、reportPosition 入口、无 navigator.geolocation、英文词条齐全', () => {
-    const dir = path.resolve(__dirname, '..', 'games', 'sm-hunt');
+    const dir = path.resolve(__dirname, '..', 'games', 'radar-hunt');
     const html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8');
     const js = fs.readFileSync(path.join(dir, 'game.js'), 'utf8');
     const i18n = fs.readFileSync(path.join(dir, 'i18n.js'), 'utf8');
@@ -1355,7 +1355,8 @@ describe('action 权限与页面', () => {
     assert.ok(html.includes('跑动保护（实验）') && html.includes('本版不生效'));
     assert.ok(html.includes('随时点【停止】全停') && !html.includes('安全词'));
     assert.ok(!html.includes('id="sHero"') && html.includes('id="rScale1"') && html.includes('id="rScale3"') && html.includes('id="radarHeading"'));
-    assert.ok(html.includes('"version": "1.0.4"'));
+    assert.ok(html.includes('"version": "1.0.0"'));
+    assert.ok(!html.includes('SM 狩猎') && !html.includes('SM狩猎') && !html.includes('SM Hunt'));
     assert.ok(html.includes('"shockMinGapMs"') && html.includes('"default": 800'));
     assert.ok(html.includes('"deviceReconnectHintSec"') && html.includes('"default": 10'));
     assert.ok(html.includes('/bridge-api/game-runtime-bridge.js'));
@@ -1391,7 +1392,7 @@ describe('action 权限与页面', () => {
 
 describe('安全：来源授权与 setParams', () => {
   test('远程 setParams 不能开电击/改电压/震动上限/跑动保护；可设开局参数；运行中远程被拒', () => {
-    const core = new SmHuntCore({ params: { hideMin: 1, huntMin: 30, shockEnabled: false, shockVoltage: 15, vibeMaxPct: 100, runGuard: true } });
+    const core = new RadarHuntCore({ params: { hideMin: 1, huntMin: 30, shockEnabled: false, shockVoltage: 15, vibeMaxPct: 100, runGuard: true } });
     const r1 = core.setParams({ shockEnabled: true, shockVoltage: 36, vibeMaxPct: 10, runGuard: false }, 'remote');
     assert.equal(r1.ok, false);
     assert.equal(r1.code, 'INVALID_PARAMS');
@@ -1426,7 +1427,7 @@ describe('安全：来源授权与 setParams', () => {
   });
 
   test('宿主明确传 remote 时忽略 params._origin=host；传 host 时 params._origin 不干扰', () => {
-    const core = new SmHuntCore({ params: { hideMin: 1, huntMin: 30, shockEnabled: false } });
+    const core = new RadarHuntCore({ params: { hideMin: 1, huntMin: 30, shockEnabled: false } });
     const r = core.setParams({ shockEnabled: true, _origin: 'host' }, 'remote');
     assert.equal(r.ok, false);
     assert.equal(core.cfg.shockEnabled, false);
@@ -1775,7 +1776,7 @@ describe('安全：S 快照脱敏与扫描历史', () => {
 
 describe('安全：自动锁电量与解锁确认', () => {
   test('开局电量未知不立即上锁，拿到电量再决定；低电量不上锁；之后低电量纠正', () => {
-    const core = new SmHuntCore({ params: { hideMin: 1, huntMin: 30, useLock: true } });
+    const core = new RadarHuntCore({ params: { hideMin: 1, huntMin: 30, useLock: true } });
     core.start(0);
     const s1 = core.step({ nowMs: 80, events: [] });
     assert.ok(!s1.effects.some((e) => e.type === 'device.lock'), '电量未知不上锁');
@@ -1792,7 +1793,7 @@ describe('安全：自动锁电量与解锁确认', () => {
     assert.equal(s3.snapshot.locked, false);
     assert.equal(s3.snapshot.lockWarning, 'low-battery');
 
-    const b = new SmHuntCore({ params: { hideMin: 1, huntMin: 30, useLock: true } });
+    const b = new RadarHuntCore({ params: { hideMin: 1, huntMin: 30, useLock: true } });
     b.start(0);
     const sb = b.step({ nowMs: 80, events: [prop('restraint', 'battery', 30, { seed: true, deviceId: 'L1' })] });
     assert.ok(!sb.effects.some((e) => e.type === 'device.lock'));
@@ -1801,7 +1802,7 @@ describe('安全：自动锁电量与解锁确认', () => {
   });
 
   test('多把锁分别记录电量，任一 <50 不满足；锁上后出现低电量锁会开锁', () => {
-    const core = new SmHuntCore({ params: { hideMin: 1, huntMin: 30, useLock: true } });
+    const core = new RadarHuntCore({ params: { hideMin: 1, huntMin: 30, useLock: true } });
     core.start(0);
     const s1 = core.step({ nowMs: 80, events: [
       prop('restraint', 'battery', 80, { seed: true, deviceId: 'A' }),
@@ -1813,7 +1814,7 @@ describe('安全：自动锁电量与解锁确认', () => {
     assert.equal(s1.snapshot.locks.length, 2);
     assert.deepEqual(s1.snapshot.locks.map((l) => l.battery).sort((a, b) => a - b), [30, 80]);
 
-    const c2 = new SmHuntCore({ params: { hideMin: 1, huntMin: 30, useLock: true } });
+    const c2 = new RadarHuntCore({ params: { hideMin: 1, huntMin: 30, useLock: true } });
     c2.start(0);
     const s2 = c2.step({ nowMs: 80, events: [
       prop('restraint', 'battery', 80, { seed: true, deviceId: 'A' }),
@@ -2013,7 +2014,7 @@ describe('设备断连与重连', () => {
 
 function baseSnap(over = {}) {
   return {
-    version: '1.0.2', gameId: 'sm-hunt', title: 'SM狩猎',
+    version: '1.0.0', gameId: 'radar-hunt', title: '雷达追猎',
     running: true, paused: false, ended: false, phase: 'hunt',
     endReason: '', winner: null, stopByM: false,
     startedAtMs: 0, elapsedMs: 1000,
@@ -2046,7 +2047,7 @@ function baseSnap(over = {}) {
 }
 
 function mountGame(mode) {
-  const gameJs = fs.readFileSync(path.resolve(__dirname, '..', 'games', 'sm-hunt', 'game.js'), 'utf8');
+  const gameJs = fs.readFileSync(path.resolve(__dirname, '..', 'games', 'radar-hunt', 'game.js'), 'utf8');
   const els = new Map();
   function makeEl(sel) {
     if (els.has(sel)) return els.get(sel);
@@ -2117,7 +2118,7 @@ const lastSent = (g) => JSON.parse(JSON.stringify(g.sent.at(-1)));
 describe('game.js 运行时（M/S 视图）', () => {
   test('S 视图：雷达刻度、扫描持续保留、干扰、抓到、集合与 reportPosition', () => {
     const g = mountGame('remote');
-    assert.equal(g.ctx.window.SmHunt.role, 's');
+    assert.equal(g.ctx.window.RadarHunt.role, 's');
     g.push(baseSnap({ zone: 'mid' }));
     assert.equal(g.el('#viewS').classList.contains('hidden'), false);
     assert.equal(g.el('#viewM').classList.contains('hidden'), true);
@@ -2210,7 +2211,7 @@ describe('game.js 运行时（M/S 视图）', () => {
 
   test('M 视图：刺激状态、电击开关/强度、震动上限、暂停、停止与集合', () => {
     const g = mountGame('host');
-    assert.equal(g.ctx.window.SmHunt.role, 'm');
+    assert.equal(g.ctx.window.RadarHunt.role, 'm');
     assert.equal(g.el('#viewM').classList.contains('hidden'), false);
     assert.equal(g.el('#viewS').classList.contains('hidden'), true);
     g.push(baseSnap({ zone: 'far', shockEnabled: false, vibPct: 30, shockVoltage: 15, vibeMaxPct: 100 }));

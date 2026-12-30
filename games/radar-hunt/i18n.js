@@ -3,7 +3,7 @@
   if (!root.GameI18n || typeof root.GameI18n.register !== 'function') return;
   root.GameI18n.register({
     en: {
-      "SM Hunt": "SM Hunt",
+      "Radar Hunt": "Radar Hunt",
       "Waiting": "Waiting",
       "Phase": "Phase",
       "Clock": "Clock",

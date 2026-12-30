@@ -1,4 +1,4 @@
-// SM狩猎 — 分离式游戏核心（纯逻辑，宿主后端加载）
+// 雷达追猎 — 分离式游戏核心（纯逻辑，宿主后端加载）
 // 方案：control-panel/docs/plans/sm-hunt.md；契约：sm-hunt-impl.md。
 // 本文件不碰 DOM / 计时器 / 网络 / 文件；时间只来自 nowMs，随机只用注入的 random()。
 //
@@ -17,9 +17,9 @@
 // 读不到 _origin 一律按最严格的 remote 处理。payload.who 仅用于定位来源/展示，不用于授权。
 // 非法来源/组合拒绝并记入快照 lastError。
 
-const GAME_ID = 'sm-hunt';
-const VERSION = '1.0.4';
-const TITLE = 'SM狩猎';
+const GAME_ID = 'radar-hunt';
+const VERSION = '1.0.0';
+const TITLE = '雷达追猎';
 
 const MAX_VOLTAGE_HARD = 36;
 const LOCK_MIN_BATTERY = 50;
@@ -219,7 +219,7 @@ function sanitizeRemoteLog(row) {
   return out;
 }
 
-class SmHuntCore {
+class RadarHuntCore {
   constructor({ params, random } = {}) {
     this.random = typeof random === 'function' ? random : () => 0.5;
     this.cfg = defaultParams();
@@ -254,7 +254,7 @@ class SmHuntCore {
     // 开局安全基线：先把输出停住
     this._effects.push({ type: 'device.stop-strength', role: 'toy' });
     this._effects.push({ type: 'device.shock-stop', role: 'shock' });
-    this._log('info', `SM狩猎启动（躲藏 ${cfg.hideMin} 分钟，狩猎 ${cfg.huntMin} 分钟，围栏 ${cfg.fenceRadiusM} 米）`, nowMs, {
+    this._log('info', `雷达追猎启动（躲藏 ${cfg.hideMin} 分钟，狩猎 ${cfg.huntMin} 分钟，围栏 ${cfg.fenceRadiusM} 米）`, nowMs, {
       event: 'start',
       hideMin: cfg.hideMin,
       huntMin: cfg.huntMin,
@@ -2569,7 +2569,7 @@ const M_ONLY_ACTIONS = new Set([
 ]);
 
 module.exports = {
-  SmHuntCore,
+  RadarHuntCore,
   GAME_ID,
   VERSION,
   TITLE,

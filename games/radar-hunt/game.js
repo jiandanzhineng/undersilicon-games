@@ -1,4 +1,4 @@
-// SM狩猎 — 托管渲染页面（HostRuntime）
+// 雷达追猎 — 托管渲染页面（HostRuntime）
 // 同一页面按宿主 mode 区分：M（host 执行端）与 S（remote 控制端）。
 // 只渲染宿主快照、发送 game.action；不直接访问设备，也不主动读取浏览器定位。
 (function () {
@@ -142,7 +142,7 @@
   if (typeof window !== 'undefined') {
     window.reportPosition = reportPosition;
     window.reportHeading = reportHeading;
-    window.SmHunt = {
+    window.RadarHunt = {
       role: role,
       mode: mode,
       reportPosition: reportPosition,
