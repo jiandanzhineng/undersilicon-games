@@ -162,7 +162,7 @@ describe('sm-hunt 纯函数与元数据', () => {
   test('核心与 manifest 版本、设备槽、参数完全对齐且禁止 hidden', () => {
     const manifest = manifestOf('sm-hunt');
     assert.equal(GAME_ID, 'sm-hunt');
-    assert.equal(VERSION, '1.0.2');
+    assert.equal(VERSION, '1.0.3');
     assert.equal(manifest.id, GAME_ID);
     assert.equal(manifest.version, VERSION);
     assert.equal(manifest.runtime, 'host');
@@ -530,6 +530,7 @@ describe('扫描', () => {
     const last = scan.snapshot.scan.last;
     assert.equal(last.live, false);
     assert.equal(last.delaySec, 60);
+    assert.equal(last.scannedAgoMs, 0);
     assert.ok(last.ageMs >= 60000 && last.ageMs <= 62000, `age ${last.ageMs}`);
     // 60 秒前 M 在约 58.5m 处，S 在原点 → 方位 0°（北）
     assert.ok(last.distM >= 50 && last.distM <= 70, `dist ${last.distM}`);
@@ -545,6 +546,13 @@ describe('扫描', () => {
     assert.equal(again.ok, false);
     assert.equal(again.code, 'SCAN_COOLDOWN');
     assert.equal(h.snap().lastError.code, 'SCAN_COOLDOWN');
+
+    // 冷却期间持续保留上次扫描结果，且 scannedAgoMs 随时间递增
+    h.advance(15000, 1000);
+    const midSnap = h.core.remoteSnapshot();
+    assert.ok(midSnap.scan.last, '冷却期间保留上次扫描结果');
+    assert.equal(midSnap.scan.last.seq, 1);
+    assert.ok(midSnap.scan.last.scannedAgoMs >= 14500 && midSnap.scan.last.scannedAgoMs <= 16000, `scannedAgoMs ${midSnap.scan.last.scannedAgoMs}`);
 
     runPositions(h, 120500, 240500, posAt);
     const third = h.action('scan', { who: 's' }, 240500);
@@ -1346,7 +1354,8 @@ describe('action 权限与页面', () => {
     assert.ok(html.includes('id="mDevicesText"'));
     assert.ok(html.includes('跑动保护（实验）') && html.includes('本版不生效'));
     assert.ok(html.includes('随时点【停止】全停') && !html.includes('安全词'));
-    assert.ok(html.includes('"version": "1.0.2"'));
+    assert.ok(!html.includes('id="sHero"') && html.includes('id="rScale1"') && html.includes('id="rScale3"'));
+    assert.ok(html.includes('"version": "1.0.3"'));
     assert.ok(html.includes('"shockMinGapMs"') && html.includes('"default": 800'));
     assert.ok(html.includes('"deviceReconnectHintSec"') && html.includes('"default": 10'));
     assert.ok(html.includes('/bridge-api/game-runtime-bridge.js'));
@@ -2106,14 +2115,17 @@ function mountGame(mode) {
 const lastSent = (g) => JSON.parse(JSON.stringify(g.sent.at(-1)));
 
 describe('game.js 运行时（M/S 视图）', () => {
-  test('S 视图：距离档、扫描、干扰、抓到、集合与 reportPosition', () => {
+  test('S 视图：雷达刻度、扫描持续保留、干扰、抓到、集合与 reportPosition', () => {
     const g = mountGame('remote');
     assert.equal(g.ctx.window.SmHunt.role, 's');
     g.push(baseSnap({ zone: 'mid' }));
-    assert.equal(g.el('#sZoneLabel').textContent, '中');
-    assert.equal(g.el('#sZoneSub').textContent, '持续震动');
     assert.equal(g.el('#viewS').classList.contains('hidden'), false);
     assert.equal(g.el('#viewM').classList.contains('hidden'), true);
+    assert.equal(g.el('#rScale1').textContent, '50m');
+    assert.equal(g.el('#rScale2').textContent, '100m');
+    assert.equal(g.el('#rScale3').textContent, '150m');
+    assert.ok(!g.el('#scanInfo').textContent.includes('尚无扫描结果'));
+    assert.equal(g.el('#scanInfo').classList.contains('hidden'), true);
     // 无蓝牙时抓到按钮说明不提 2 米
     assert.equal(g.el('#caughtBtnSub').textContent, '点按后等 M 确认');
     assert.ok(g.el('#caughtHint').textContent.includes('M 手机确认'));
@@ -2127,18 +2139,27 @@ describe('game.js 运行时（M/S 视图）', () => {
     g.el('#scanBtn').trigger('click');
     assert.deepEqual(lastSent(g), { action: 'scan', payload: { who: 's' } });
 
-    // 扫描结果渲染
+    // 扫描结果渲染（含刻度与上次扫描时间）
     g.push(baseSnap({
       zone: 'mid',
       scan: {
         used: 1, maxCount: 8, cooldownRemainingMs: 119000, delaySec: 60, cooldownSec: 120, lastFive: false,
-        last: { seq: 1, live: false, atMs: 1000, sampleTs: 0, ageMs: 60000, delaySec: 60, distM: 88, bearingDeg: 45, accuracyM: 10 },
+        last: { seq: 1, live: false, atMs: 1000, scannedAgoMs: 42000, sampleTs: 0, ageMs: 60000, delaySec: 60, distM: 88, bearingDeg: 45, accuracyM: 10 },
       },
       scanPing: { seq: 1, atMs: 1000 },
     }));
     assert.ok(g.el('#scanInfo').innerHTML.includes('88'));
     assert.ok(g.el('#scanInfo').innerHTML.includes('东北'));
+    assert.ok(g.el('#scanInfo').innerHTML.includes('上次扫描'));
     assert.equal(g.el('#scanBtn').disabled, true, '冷却中禁用');
+
+    // 后续快照不含 scan.last 时仍保留上次扫描结果，不退回“尚无扫描结果”
+    g.push(baseSnap({
+      zone: 'mid',
+      scan: { used: 1, maxCount: 8, cooldownRemainingMs: 100000, delaySec: 60, cooldownSec: 120, lastFive: false, last: null },
+    }));
+    assert.ok(g.el('#scanInfo').innerHTML.includes('88'));
+    assert.ok(!g.el('#scanInfo').textContent.includes('尚无扫描结果'));
 
     // 干扰与抓到
     g.el('#jamShockBtn').disabled = false;
@@ -2170,7 +2191,8 @@ describe('game.js 运行时（M/S 视图）', () => {
     // 暂停中横幅与隐藏
     g.push(baseSnap({ paused: true, pauseRemainingMs: 60000, zone: null }));
     assert.ok(g.el('#banner').textContent.includes('M 暂停中'));
-    assert.equal(g.el('#sZoneLabel').textContent, '暂停中');
+    assert.equal(g.el('#scanBtnSub').textContent, '暂停中');
+    assert.equal(g.el('#scanInfo').classList.contains('hidden'), true);
 
     // 集合
     g.push(baseSnap({ phase: 'gather', zone: null, distM: 12.4, hasMPos: true, mPos: { lat: 1, lon: 2, acc: 5 }, sPos: { lat: 3, lon: 4, acc: 5 }, gather: { remainingMs: 60000, sharing: true } }));
@@ -2270,7 +2292,7 @@ describe('game.js 运行时（M/S 视图）', () => {
     gs.push(baseSnap({ gpsStale: true, gpsStaleWho: 's', gpsStaleRemainingMs: 60000, zone: 'stale', hasMPos: true }));
     assert.ok(gs.el('#banner').textContent.includes('GPS 失效'));
     gs.push(baseSnap({ ended: true, running: false, phase: 'ended', endReason: 'gps-stale', winner: null, gpsStaleTimeout: true }));
-    assert.ok(gs.el('#sZoneSub').textContent.includes('无胜负'));
+    assert.ok(gs.el('#banner').textContent.includes('无胜负'));
     const gs2 = mountGame('remote');
     gs2.push(baseSnap({ phase: 'gather', zone: null, hasMPos: true, mPos: null, sPos: null, distM: 10, gather: { remainingMs: null, sharing: true } }));
     assert.equal(gs2.el('#scanBtn').disabled, false, 'S 集合扫描用 hasMPos 判断');

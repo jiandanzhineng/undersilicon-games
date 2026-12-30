@@ -38,6 +38,9 @@
   var lastErrorSeq = 0;
   var lastScanPingSeq = 0;
   var lastFencePingSeq = 0;
+  var cachedScan = null;
+  var cachedScanAt = 0;
+  var cachedGameStartMs = null;
   var toastTimer = null;
   var dragging = '';
   var draggingUntil = 0;
@@ -269,7 +272,33 @@
     setText(extraSel, extra || '');
   }
 
-  function placeRadar(dotSel, errSel, groupSel, res) {
+  function pickRadarStepM(needM) {
+    var steps = [10, 20, 25, 50, 100, 150, 200, 300, 500];
+    var target = Math.max(30, Number(needM) || 0);
+    for (var i = 0; i < steps.length; i += 1) {
+      if (steps[i] * 3 >= target) return steps[i];
+    }
+    return Math.ceil(target / 300) * 100;
+  }
+
+  function setRadarScale(stepM) {
+    var s = Math.max(10, Number(stepM) || 50);
+    setText('#rScale1', s + 'm');
+    setText('#rScale2', (s * 2) + 'm');
+    setText('#rScale3', (s * 3) + 'm');
+  }
+
+  function fmtAgo(ms) {
+    var sec = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+    if (sec < 5) return t('刚刚');
+    if (sec < 60) return t('{n} 秒前', { n: sec });
+    var m = Math.floor(sec / 60);
+    var rem = sec % 60;
+    if (rem === 0) return t('{m} 分钟前', { m: m });
+    return t('{m} 分 {s} 秒前', { m: m, s: rem });
+  }
+
+  function placeRadar(dotSel, errSel, groupSel, res, maxM) {
     var group = $(groupSel);
     if (!group) return;
     if (!res || res.distM == null || res.bearingDeg == null) {
@@ -278,9 +307,9 @@
     }
     var acc = Math.max(0, Number(res.accuracyM) || 0);
     var dist = Math.max(0, Number(res.distM) || 0);
-    var scale = Math.max(dist + acc, 30);
-    var r = clamp(10 + 88 * (dist / scale), 8, 100);
-    var errR = clamp(88 * (acc / scale), 6, 80);
+    var scale = Math.max(Number(maxM) || 150, 30);
+    var r = clamp(102 * (dist / scale), 0, 102);
+    var errR = clamp(102 * (acc / scale), 4, 84);
     var rad = ((Number(res.bearingDeg) || 0) * Math.PI) / 180;
     var x = 120 + r * Math.sin(rad);
     var y = 120 - r * Math.cos(rad);
@@ -295,50 +324,15 @@
     var paused = !!s.paused;
     var hunting = s.phase === 'hunt' && !paused;
     var gather = s.phase === 'gather' && !paused;
-    var zone = s.zone;
 
-    // 大号距离档
-    if (paused) {
-      setHero('#sZoneLabel', 'dim', '#sZoneSub', '#sHeroExtra', t('暂停中'), 'dim', t('M 暂停中'), fmtTime(remainMs(s, s.pauseRemainingMs)));
-    } else if (s.phase === 'hiding') {
-      setHero('#sZoneLabel', 'dim', '#sZoneSub', '#sHeroExtra', t('躲藏'), 'dim', t('躲藏期 · S 原地等待'), fmtTime(remainMs(s, s.hideRemainingMs)));
-    } else if (s.phase === 'hunt') {
-      var label = '--';
-      var tone = 'dim';
-      var sub = '';
-      if (zone === 'silent') { label = t('无信号'); tone = 'dim'; sub = t('200 米外，安全'); }
-      else if (zone === 'far') { label = t('远'); tone = 'warn'; sub = t('间隔震动'); }
-      else if (zone === 'mid') { label = t('中'); tone = 'warn'; sub = t('持续震动'); }
-      else if (zone === 'near') { label = t('近'); tone = 'danger'; sub = t('持续震动更强'); }
-      else if (zone === 'veryNear') { label = t('很近'); tone = 'danger'; sub = t('最强震动'); }
-      else if (zone === 'out') { label = t('出界'); tone = 'danger'; sub = t('M 出界，位置已共享'); }
-      else if (zone === 'stale') { label = t('GPS 失效'); tone = 'dim'; sub = t('等待定位恢复'); }
-      var extra = '';
-      if (s.fence.outOfBounds && s.fence.loseRemainingMs != null) {
-        extra = t('出界判负') + ' ' + fmtTime(remainMs(s, s.fence.loseRemainingMs));
-      } else if (s.gpsStale) {
-        extra = t('GPS 失效') + '（' + gpsWhoLabel(s.gpsStaleWho) + '）';
-      } else if (s.fence.warn) {
-        extra = t('接近围栏边界');
-      } else if (s.scan.lastFive) {
-        extra = t('最后 5 分钟：扫描冷却减半');
-      }
-      setHero('#sZoneLabel', tone, '#sZoneSub', '#sHeroExtra', label, tone, sub, extra);
-    } else if (s.phase === 'punish') {
-      setHero('#sZoneLabel', 'ok', '#sZoneSub', '#sHeroExtra', t('抓到！'), 'ok', t('惩罚环节'), fmtTime(remainMs(s, s.punish.remainingMs)));
-    } else if (s.phase === 'gather') {
-      var gExtra = s.distM != null ? (Math.round(s.distM) + ' ' + t('米')) : '';
-      setHero('#sZoneLabel', 'ok', '#sZoneSub', '#sHeroExtra', t('集合'), 'ok', t('位置共享中'), gExtra);
-    } else if (s.phase === 'ended') {
-      var win = s.gpsStaleTimeout ? t('GPS 持续失效 · 无胜负')
-        : (s.winner === 's' ? t('S 胜') : (s.winner === 'm' ? t('M 胜') : t('已停止')));
-      setHero('#sZoneLabel', 'dim', '#sZoneSub', '#sHeroExtra', t('已结束'), 'dim', win, '');
-    } else {
-      setHero('#sZoneLabel', 'dim', '#sZoneSub', '#sHeroExtra', '--', 'dim', t('等待开始'), '');
+    if (s.phase === 'ended' || (s.startedAtMs != null && cachedGameStartMs !== s.startedAtMs)) {
+      cachedScan = null;
+      cachedScanAt = 0;
+      cachedGameStartMs = s.startedAtMs;
     }
 
-    // 扫描
-    var scan = s.scan;
+    // 扫描与雷达
+    var scan = s.scan || {};
     var cd = remainMs(s, scan.cooldownRemainingMs);
     var scanMeta = gather
       ? t('实时无冷却')
@@ -357,29 +351,48 @@
     setText('#scanBtnSub', scanSub);
     setDisabled('#scanBtn', scanDisabled);
 
-    var last = scan.last;
-    if (last && last.distM != null) {
-      var ageText = last.live ? t('实时') : t('{n} 秒前', { n: Math.max(0, Math.round(last.ageMs / 1000)) });
-      var info = '<b>' + Math.round(last.distM) + ' ' + t('米') + ' · ' + bearingLabel(last.bearingDeg) + '</b>'
-        + '<span class="dim">' + t('误差') + ' ±' + (last.accuracyM == null ? '--' : Math.round(last.accuracyM)) + ' ' + t('米')
-        + ' · ' + ageText + '</span>';
-      var el = $('#scanInfo');
-      if (el) el.innerHTML = info;
-      placeRadar('#radarDot', '#radarErr', '#radarScan', last);
-    } else if (last && last.live) {
-      var el2 = $('#scanInfo');
-      if (el2) el2.textContent = t('位置共享中，等待 S 定位');
-      placeRadar('#radarDot', '#radarErr', '#radarScan', null);
-    } else {
-      var el3 = $('#scanInfo');
-      if (el3) el3.textContent = paused ? t('暂停中') : t('尚无扫描结果');
-      placeRadar('#radarDot', '#radarErr', '#radarScan', null);
+    var incoming = scan.last;
+    if (!paused && incoming && incoming.distM != null) {
+      cachedScan = incoming;
+      cachedScanAt = snapAt || Date.now();
     }
-    if (s.live && s.live.distM != null && (gather || s.fence.outOfBounds)) {
-      placeRadar('#radarLiveDot', '#radarLiveErr', '#radarLive', s.live);
-    } else {
-      placeRadar('#radarLiveDot', '#radarLiveErr', '#radarLive', null);
+    var shown = paused ? null : ((incoming && incoming.distM != null) ? incoming : cachedScan);
+    var liveRes = (!paused && s.live && s.live.distM != null && (gather || s.fence.outOfBounds)) ? s.live : null;
+    var needM = 150;
+    if (shown && shown.distM != null) needM = Math.max(needM, Number(shown.distM) + (Number(shown.accuracyM) || 0));
+    if (liveRes && liveRes.distM != null) needM = Math.max(needM, Number(liveRes.distM) + (Number(liveRes.accuracyM) || 0));
+    if ((shown && !liveRes && Number(shown.distM) <= 75) || (liveRes && !shown && Number(liveRes.distM) <= 75)) {
+      var ref = liveRes || shown;
+      needM = Math.max(30, Number(ref.distM) + (Number(ref.accuracyM) || 0));
     }
+    var stepM = pickRadarStepM(needM);
+    var maxM = stepM * 3;
+    setRadarScale(stepM);
+
+    var infoEl = $('#scanInfo');
+    if (shown && shown.distM != null) {
+      var baseAgo = shown.scannedAgoMs != null ? Number(shown.scannedAgoMs) : 0;
+      var deltaAgo = cachedScanAt ? Math.max(0, Date.now() - cachedScanAt) : 0;
+      var agoText = fmtAgo(baseAgo + deltaAgo);
+      var delayPart = shown.live ? t('实时位置') : t('当时 {n} 秒前位置', { n: Math.max(0, Math.round((shown.delaySec != null ? shown.delaySec : (shown.ageMs || 0) / 1000))) });
+      var info = '<b>' + Math.round(shown.distM) + ' ' + t('米') + ' · ' + bearingLabel(shown.bearingDeg) + '</b>'
+        + '<span class="dim">' + t('上次扫描：{ago}', { ago: agoText }) + ' · ' + delayPart
+        + ' · ' + t('误差') + ' ±' + (shown.accuracyM == null ? '--' : Math.round(shown.accuracyM)) + ' ' + t('米') + '</span>';
+      if (infoEl) { infoEl.innerHTML = info; infoEl.classList.remove('hidden'); }
+      placeRadar('#radarDot', '#radarErr', '#radarScan', shown, maxM);
+    } else if (liveRes) {
+      var lInfo = '<b>' + Math.round(liveRes.distM) + ' ' + t('米') + ' · ' + bearingLabel(liveRes.bearingDeg) + '</b>'
+        + '<span class="dim">' + t('实时位置') + ' · ' + t('误差') + ' ±' + (liveRes.accuracyM == null ? '--' : Math.round(liveRes.accuracyM)) + ' ' + t('米') + '</span>';
+      if (infoEl) { infoEl.innerHTML = lInfo; infoEl.classList.remove('hidden'); }
+      placeRadar('#radarDot', '#radarErr', '#radarScan', null, maxM);
+    } else if (incoming && incoming.live) {
+      if (infoEl) { infoEl.textContent = t('位置共享中，等待 S 定位'); infoEl.classList.remove('hidden'); }
+      placeRadar('#radarDot', '#radarErr', '#radarScan', null, maxM);
+    } else {
+      if (infoEl) { infoEl.textContent = ''; infoEl.classList.add('hidden'); }
+      placeRadar('#radarDot', '#radarErr', '#radarScan', null, maxM);
+    }
+    placeRadar('#radarLiveDot', '#radarLiveErr', '#radarLive', liveRes, maxM);
 
     // 干扰
     var jv = s.jamVibe;
@@ -568,7 +581,14 @@
 
   function renderAll(s) {
     renderHeader(s);
-    if (!s) return;
+    if (!s) {
+      if (role === 's') {
+        setRadarScale(50);
+        var infoEl = $('#scanInfo');
+        if (infoEl) { infoEl.textContent = ''; infoEl.classList.add('hidden'); }
+      }
+      return;
+    }
     if (role === 's') renderS(s);
     else renderM(s);
     var errEl = $('#lastErrorText');
@@ -630,6 +650,10 @@
     setConn('ok');
     snapAt = Date.now();
     lastSnapshot = snapshot;
+    if (snapshot && snapshot.scan && snapshot.scan.last && snapshot.scan.last.distM != null && !snapshot.paused) {
+      cachedScan = snapshot.scan.last;
+      cachedScanAt = snapAt;
+    }
     checkError(snapshot, first);
     checkPings(snapshot, first);
     renderAll(snapshot);
@@ -638,9 +662,7 @@
   function renderNoSnapshot() {
     setConn('lost');
     renderAll(null);
-    if (role === 's') {
-      setHero('#sZoneLabel', 'dim', '#sZoneSub', '#sHeroExtra', '--', 'dim', t('等待宿主连接'), '');
-    } else {
+    if (role !== 's') {
       setHero('#mStateLabel', 'dim', '#mStateSub', '', '--', 'dim', t('等待宿主连接'), '');
     }
   }

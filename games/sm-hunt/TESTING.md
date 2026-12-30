@@ -1,7 +1,7 @@
 # sm-hunt 测试文档
 
 - 游戏 ID：sm-hunt
-- 游戏版本：1.0.2
+- 游戏版本：1.0.3
 - 所需设备：跳蛋（`strength`，必需）；电击设备（`shock`，可选）；自动锁（`lock`，可选）
 - 平台能力（预留，未接入时用 `game.action pos` 与虚拟事件代替）：本机定位（`selfM` / `selfS` 的 latitude / longitude / accuracy）、本机接近（`near`，平台暂未实现，未收到非 seed 的 `near` 事件时抓到走「待 M 确认」流程）、跑动（`running`，平台暂未提供，跑动保护为实验项、本版不生效）、本机触觉（被扫描/围栏提示）
 - 测试方式：`node --test tests/smHuntCore.test.js`（纯逻辑单测）、虚拟设备 / 双机联调

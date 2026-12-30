@@ -10,8 +10,8 @@
   "title": "SM狩猎",
   "description": "M 带着跳蛋躲藏，S 在公园里追：距离越近震动越强，进入 120 米电击提醒，S 可用扫描和干扰，M 掌控电击强度、暂停与停止。",
   "howTo": "1. 两人进同一远程房间，M 做执行端并映射跳蛋（必需）、电击设备与自动锁（可选）\n2. M 设置电压上限（最高 36）与震动上限，确认是否开启电击\n3. 开始后进入躲藏期，M 出发、S 原地等\n4. 狩猎期 S 靠距离档、扫描和两种干扰追人；M 靠跳蛋节奏和强度判断远近\n5. M 可随时点【停止】全停；结束后进入集合阶段共享位置",
-  "version": "1.0.2",
-  "releaseNotes": "设备蓝牙短暂断连不再结束游戏或停止输出：标记设备离线并继续计时，重连后自动重新同步强度/电击/锁状态；M 视图与 S 视图提示设备重连中。保留手动停止、正常结束与 GPS 失效 3 分钟结束的全停开锁规则。",
+  "version": "1.0.3",
+  "releaseNotes": "优化 S 控制端界面：移除顶部持续震动卡片，以扫描雷达图和下方动作为主；雷达三圈标明对应米数刻度并按规整量程缩放；持续保留上次扫描结果并实时显示距上次扫描的时间。",
   "runtime": "host",
   "core": "game-core.js",
   "events": "v2",
@@ -881,20 +881,21 @@ input[type=range]{width:100%;height:36px;accent-color:var(--danger);background:t
 .foot{display:flex;justify-content:space-between;gap:10px;font:11px var(--mono);color:var(--dim);min-height:16px}
 #lastErrorText{color:var(--amber)}
 .toast{position:fixed;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);max-width:92vw;padding:10px 14px;border-radius:12px;background:#1b2232;border:1px solid var(--line-strong);color:#fff;font-size:14px;font-weight:600;box-shadow:0 8px 30px rgba(0,0,0,.45);z-index:20}
-.radar-wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;align-items:center}
-@media(max-width:380px){.radar-wrap{grid-template-columns:1fr}}
-#radar{width:100%;max-width:240px;height:auto;display:block;margin:0 auto}
-.r-ring{fill:none;stroke:rgba(120,150,190,.18);stroke-width:1}
+.radar-wrap{display:grid;grid-template-columns:1fr;gap:10px;justify-items:center}
+#radar{width:100%;max-width:290px;height:auto;display:block;margin:0 auto}
+.r-ring{fill:none;stroke:rgba(120,150,190,.24);stroke-width:1}
+.r-ring.outer{stroke:rgba(54,224,200,.32)}
 .r-cross{stroke:rgba(120,150,190,.14);stroke-width:1}
 .r-dir{fill:var(--dim);font:10px var(--mono);text-anchor:middle;dominant-baseline:middle}
+.r-scale{fill:rgba(54,224,200,.82);font:9px var(--mono);text-anchor:start;dominant-baseline:middle}
 .r-self{fill:var(--cyan)}
 .r-dot{fill:var(--amber);stroke:#fff;stroke-width:1.5}
 .r-dot.live{fill:var(--ok)}
 .r-err{fill:rgba(255,176,32,.14);stroke:rgba(255,176,32,.55);stroke-width:1;stroke-dasharray:4 3}
 .r-err.live{fill:rgba(69,224,138,.14);stroke:rgba(69,224,138,.55)}
-.scan-info{font:13px var(--mono);color:var(--text);line-height:1.6}
+.scan-info{width:100%;text-align:center;font:13px var(--mono);color:var(--text);line-height:1.55;padding:8px 10px;border-radius:12px;background:rgba(255,255,255,.03);border:1px solid var(--line)}
 .scan-info b{font-size:20px;display:block;color:#fff}
-.scan-info .dim{color:var(--dim);font-size:12px}
+.scan-info .dim{color:var(--dim);font-size:12px;display:block}
 .gather-box{display:grid;gap:6px;font:13px var(--mono);color:var(--text)}
 .gather-box b{color:var(--ok)}
 .confirm-card{border-color:rgba(255,77,109,.65);background:linear-gradient(180deg,rgba(255,77,109,.18),rgba(255,176,32,.10));animation:confirmPulse 1.2s ease-in-out infinite}
@@ -925,29 +926,25 @@ input[type=range]{width:100%;height:36px;accent-color:var(--danger);background:t
   <div id="banner" class="banner hidden"></div>
 
   <main id="viewS" class="view hidden">
-    <section class="panel hero" id="sHero">
-      <div class="hero-label" id="sZoneLabel">--</div>
-      <div class="hero-sub" id="sZoneSub"></div>
-      <div class="hero-extra" id="sHeroExtra"></div>
-    </section>
-
     <section class="panel">
       <div class="row between">
-        <h3 data-en="Scan">扫描</h3>
+        <h3 data-en="Radar">扫描雷达</h3>
         <span class="meta" id="sScanMeta">0/8 · --</span>
       </div>
-      <button type="button" id="scanBtn" class="btn primary big"><span data-en="Scan">扫描</span><span class="sub" id="scanBtnSub"></span></button>
       <div class="radar-wrap">
         <svg id="radar" viewBox="0 0 240 240" role="img" aria-label="radar">
-          <circle class="r-ring" cx="120" cy="120" r="104"></circle>
-          <circle class="r-ring" cx="120" cy="120" r="70"></circle>
-          <circle class="r-ring" cx="120" cy="120" r="36"></circle>
-          <line class="r-cross" x1="120" y1="12" x2="120" y2="228"></line>
-          <line class="r-cross" x1="12" y1="120" x2="228" y2="120"></line>
-          <text class="r-dir" x="120" y="22">N</text>
-          <text class="r-dir" x="224" y="120">E</text>
-          <text class="r-dir" x="120" y="230">S</text>
-          <text class="r-dir" x="16" y="120">W</text>
+          <circle class="r-ring outer" cx="120" cy="120" r="102"></circle>
+          <circle class="r-ring" cx="120" cy="120" r="68"></circle>
+          <circle class="r-ring" cx="120" cy="120" r="34"></circle>
+          <line class="r-cross" x1="120" y1="14" x2="120" y2="226"></line>
+          <line class="r-cross" x1="14" y1="120" x2="226" y2="120"></line>
+          <text class="r-dir" x="120" y="10">N</text>
+          <text class="r-dir" x="232" y="120">E</text>
+          <text class="r-dir" x="120" y="233">S</text>
+          <text class="r-dir" x="8" y="120">W</text>
+          <text class="r-scale" id="rScale1" x="124" y="88">50m</text>
+          <text class="r-scale" id="rScale2" x="124" y="54">100m</text>
+          <text class="r-scale" id="rScale3" x="124" y="24">150m</text>
           <circle class="r-self" cx="120" cy="120" r="4"></circle>
           <g id="radarScan" class="hidden">
             <circle id="radarErr" class="r-err" cx="120" cy="120" r="0"></circle>
@@ -960,6 +957,7 @@ input[type=range]{width:100%;height:36px;accent-color:var(--danger);background:t
         </svg>
         <div class="scan-info" id="scanInfo"></div>
       </div>
+      <button type="button" id="scanBtn" class="btn primary big"><span data-en="Scan">扫描</span><span class="sub" id="scanBtnSub"></span></button>
     </section>
 
     <section class="panel">

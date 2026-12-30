@@ -18,7 +18,7 @@
 // 非法来源/组合拒绝并记入快照 lastError。
 
 const GAME_ID = 'sm-hunt';
-const VERSION = '1.0.2';
+const VERSION = '1.0.3';
 const TITLE = 'SM狩猎';
 
 const MAX_VOLTAGE_HARD = 36;
@@ -590,7 +590,10 @@ class SmHuntCore {
       };
     }
     const zone = hunt && !paused ? (rt.zone || null) : null;
-    const scanLast = paused || !rt.scanLast ? null : { ...rt.scanLast };
+    const scanLast = paused || !rt.scanLast ? null : {
+      ...rt.scanLast,
+      scannedAgoMs: Math.max(0, nowMs - (rt.scanLast.atMs || 0)),
+    };
     return {
       version: VERSION,
       gameId: GAME_ID,
@@ -1976,6 +1979,7 @@ class SmHuntCore {
       seq: rt.scanSeq,
       live: !!live,
       atMs: nowMs,
+      scannedAgoMs: 0,
       sampleTs: sample ? sample.ts : 0,
       ageMs: sample ? Math.max(0, nowMs - sample.ts) : 0,
       delaySec: Math.round(delayMs / 1000),

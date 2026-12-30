@@ -179,7 +179,14 @@
       "设备重连中…（{names}）": "Reconnecting devices… ({names})",
       "M 设备重连中…": "M devices reconnecting…",
       "重连中：{names}": "Reconnecting: {names}",
-      "已断开较久，请检查蓝牙": "Disconnected for a while; check Bluetooth"
+      "已断开较久，请检查蓝牙": "Disconnected for a while; check Bluetooth",
+      "扫描雷达": "Radar",
+      "点下方【扫描】获取位置": "Tap Scan below to locate",
+      "上次扫描：{ago}": "Last scan: {ago}",
+      "当时 {n} 秒前位置": "{n}s-delayed pos",
+      "刚刚": "just now",
+      "{m} 分钟前": "{m}m ago",
+      "{m} 分 {s} 秒前": "{m}m {s}s ago"
     }
   });
 })(typeof window !== 'undefined' ? window : this);
