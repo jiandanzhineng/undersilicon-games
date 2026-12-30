@@ -2,6 +2,9 @@
   const $ = id => document.getElementById(id);
   if (typeof GameI18n.register === 'function') {
     GameI18n.register({ en: {
+      '等待信号': 'Waiting',
+      '静默': 'Quiet',
+      '呼吸中': 'Breathing',
       '第 {round} 轮': 'Round {round}',
       '按总时长循环': 'Cycles until total time',
       '接下来可停顿 {pause} 秒': 'Next: optional {pause}-second pause',
@@ -22,7 +25,27 @@
     shock_lost: t('电刺激设备中断，练习已结束', 'Shock device lost · session ended'),
     stopped: t('练习已停止', 'Session stopped'), done: t('练习结束', 'Session complete')
   };
-  const states = [t('静息', 'Quiet'), t('呼气', 'Exhale'), t('吸气', 'Inhale')];
+  const breathLabels = {
+    waiting: t('等待信号', 'Waiting'),
+    quiet: t('静默', 'Quiet'),
+    breathing: t('呼吸中', 'Breathing'),
+  };
+  // 兼容新老固件：0 为静默，1 和 2 均视为呼吸中，不再区分呼气/吸气
+  const breathKeyOf = (fresh, state) => {
+    if (!fresh) return 'waiting';
+    if (state === 0 || state === '0') return 'quiet';
+    if (state === 1 || state === 2 || state === '1' || state === '2') return 'breathing';
+    return 'waiting';
+  };
+  function renderSignal(fresh, state) {
+    const key = breathKeyOf(fresh, state);
+    document.body.dataset.breath = key;
+    const el = $('signal');
+    if (!el) return;
+    el.dataset ||= {};
+    el.dataset.state = key;
+    el.textContent = 'HX01 · ' + breathLabels[key];
+  }
   const details = {
     hold: t('不必勉强，随时可以呼吸', 'Breathe whenever you need to'),
     recover: t('本轮停顿已结束，恢复自然呼吸', 'Pause ended. Breathe normally.'),
@@ -68,6 +91,8 @@
     function renderHost(status, snapshot) {
       sessionEnded = Boolean(snapshot?.ended || (status && status.active === false && status.ended === true));
       if (!snapshot) {
+        document.body.dataset.shocking = 'false';
+        renderSignal(false, null);
         $('phase').textContent = t('连接中断，正在重连…', 'Connection lost. Reconnecting…');
         $('start').disabled = true;
         $('skip').hidden = true;
@@ -80,7 +105,7 @@
       const outputActive = !!snap.isShocking && mapped && enabled;
       document.body.dataset.phase = phase;
       document.body.dataset.shocking = outputActive ? 'true' : 'false';
-      $('signal').textContent = 'HX01 · ' + (snap.fresh ? states[snap.state] : t('等待信号', 'Waiting'));
+      renderSignal(snap.fresh, snap.state);
       $('round').textContent = roundText(snap.round);
       const phaseLeft = running ? Math.max(0, Number(snap.remainingMs) || 0) : 0;
       const totalLeft = running && Number.isFinite(Number(snap.totalRemainingMs))
@@ -145,7 +170,7 @@
     const ready = game.ready(now);
     document.body.dataset.phase = phase;
     document.body.dataset.shocking = 'false';
-    $('signal').textContent = 'HX01 · ' + (fresh ? states[game.state] : t('等待信号', 'Waiting'));
+    renderSignal(fresh, game.state);
     $('round').textContent = roundText(round);
     const phaseLeft = running ? Math.max(0, game.until - now) : 0;
     const totalLeft = running ? Math.max(0, game.startedAt + game.totalMs - now) : 0;

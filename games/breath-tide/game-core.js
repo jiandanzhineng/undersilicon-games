@@ -5,7 +5,7 @@
 'use strict';
 
 const GAME_ID = 'breath-tide';
-const VERSION = '1.2.3';
+const VERSION = '1.2.4';
 const TITLE = '潮汐呼吸';
 const RECOVER_MS = 3000;
 const REST_MS = 3000;
@@ -298,6 +298,7 @@ class BreathTideCore {
       cues: this.cues,
       skipped: !!this.skipped,
       state: this.state,
+      breathing: this.sensorConnected && this.state !== null && this.state > 0,
       hasSignal: this.sensorConnected && this.state !== null,
       fresh: this.sensorConnected && this.state !== null,
       ready: this.ready(now),

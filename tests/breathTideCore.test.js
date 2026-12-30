@@ -33,7 +33,7 @@ function reachShock(params) {
 }
 
 test('shock is off by default; enabled default is 12V/800ms and one new breath during hold emits once', () => {
-  expect(VERSION).toBe('1.2.3');
+  expect(VERSION).toBe('1.2.4');
   expect(PARAMS).toEqual(expect.arrayContaining([
     expect.objectContaining({ key: 'breathSeconds', default: 12, min: 3, max: 120 }),
     expect.objectContaining({ key: 'pauseSeconds', default: 2, min: 1, max: 60 }),
@@ -201,7 +201,7 @@ test('sensor disconnect ends immediately and stops any active reminder; silence 
   step(longQuiet, 200, [prop(0)]);
   const quietAt7s = step(longQuiet, 7000);
   expect(quietAt7s.snapshot).toMatchObject({
-    phase: 'free', ended: false, hasSignal: true, fresh: true, state: 0,
+    phase: 'free', ended: false, hasSignal: true, fresh: true, state: 0, breathing: false,
   });
   expect(quietAt7s.effects).toEqual([]);
 
@@ -209,9 +209,12 @@ test('sensor disconnect ends immediately and stops any active reminder; silence 
   step(longBreath, 200, [prop(1)]);
   const breathAt7s = step(longBreath, 7000);
   expect(breathAt7s.snapshot).toMatchObject({
-    phase: 'free', ended: false, hasSignal: true, fresh: true, ready: true, state: 1,
+    phase: 'free', ended: false, hasSignal: true, fresh: true, ready: true, state: 1, breathing: true,
   });
-  expect(step(longBreath, 8000).snapshot).toMatchObject({ phase: 'hold', ended: false, state: 1 });
+  expect(step(longBreath, 7200, [prop(2)]).snapshot).toMatchObject({
+    hasSignal: true, fresh: true, ready: true, state: 2, breathing: true,
+  });
+  expect(step(longBreath, 8000).snapshot).toMatchObject({ phase: 'hold', ended: false, state: 2, breathing: true });
 
   const { core, at } = reachShock();
   const disconnected = step(core, at + 100, [
@@ -219,7 +222,7 @@ test('sensor disconnect ends immediately and stops any active reminder; silence 
   ]);
   expect(disconnected.snapshot).toMatchObject({
     phase: 'lost', ended: true, endReason: 'lost', isShocking: false,
-    hasSignal: false, fresh: false, ready: false, state: null,
+    hasSignal: false, fresh: false, ready: false, state: null, breathing: false,
   });
   expect(disconnected.effects).toEqual([{ type: 'device.shock-stop', role: 'shock' }]);
 });
