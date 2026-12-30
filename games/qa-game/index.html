@@ -1,0 +1,844 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title data-en="QA Quiz">问答游戏</title>
+<script type="application/json" id="game-manifest">
+{
+  "id": "qa-game",
+  "title": "问答游戏",
+  "description": "支持屏幕点选与双端离线语音口令的多选问答闯关游戏。内置女仆行为规范考核题库与通用示例题库，并支持本机导入自定义 JSON 题库。答错、超时或跳过将触发电击惩罚（默认 30V 安全上限），错题排回队尾直到全部答对；可选自动锁实现开局上锁、通关解锁，可选跳蛋实现连对递增奖励。",
+  "howTo": "1. 连接电击设备并贴好电极贴（必需），可选配自动锁和跳蛋（连对奖励）。\n2. 在首页选择内置题库或进入题库管理导入本地 JSON 题库，支持屏幕点选、键盘 1~4 或离线语音说「第一个」至「第四个」「继续」「不认识」。\n3. 选错、单题超时或点击「不会 / 跳过」将触发电击并将该题排回队尾重做；全部题目至少答对一次后自动停机并解锁，随时可按紧急停止或 Esc 立即复位。",
+  "version": "1.0.0",
+  "permissions": ["microphone", "speech-commands"],
+  "devices": [
+    {
+      "id": "shock",
+      "label": "电击设备",
+      "capabilities": ["shock"],
+      "required": true
+    },
+    {
+      "id": "lock",
+      "label": "自动锁",
+      "capabilities": ["lock"],
+      "required": false
+    },
+    {
+      "id": "vibrator",
+      "label": "跳蛋",
+      "capabilities": ["strength"],
+      "required": false
+    }
+  ],
+  "params": [
+    {
+      "key": "questionTime",
+      "type": "number",
+      "default": 30,
+      "min": 0,
+      "max": 300,
+      "step": 5,
+      "unit": "秒",
+      "label": "每题限时（0=不限）",
+      "description": "单道题目的作答倒计时，设为 0 表示不限时",
+      "group": "core"
+    },
+    {
+      "key": "shockVoltage",
+      "type": "number",
+      "default": 15,
+      "min": 10,
+      "max": 100,
+      "step": 1,
+      "unit": "V",
+      "label": "电击强度",
+      "description": "每次电击惩罚的电压；未开启「允许超过 30V」时实际输出上限为 30V",
+      "group": "punish",
+      "device": "shock",
+      "recommended": "15",
+      "test": {
+        "kind": "pulse",
+        "device": "shock",
+        "durationKey": "shockDuration",
+        "durationUnit": "s",
+        "unsafeKey": "allowUnsafeIntensity"
+      }
+    },
+    {
+      "key": "shockDuration",
+      "type": "number",
+      "default": 2,
+      "min": 1,
+      "max": 10,
+      "step": 1,
+      "unit": "秒",
+      "label": "电击持续时间",
+      "description": "每次电击惩罚的持续时间",
+      "group": "punish",
+      "device": "shock"
+    },
+    {
+      "key": "vibeStreak",
+      "type": "number",
+      "default": 3,
+      "min": 1,
+      "max": 50,
+      "step": 1,
+      "unit": "个",
+      "label": "连对几个开始奖励",
+      "description": "连续答对达到该数量时触发跳蛋震动；答错、超时或跳过清零并停震",
+      "group": "reward",
+      "device": "vibrator"
+    },
+    {
+      "key": "vibeStrength",
+      "type": "number",
+      "default": 80,
+      "min": 0,
+      "max": 255,
+      "step": 1,
+      "unit": "0-255",
+      "label": "起始强度",
+      "description": "刚达到连对数时的跳蛋震动强度",
+      "group": "reward",
+      "device": "vibrator",
+      "test": { "kind": "hold", "device": "vibrator" }
+    },
+    {
+      "key": "vibeStrengthStep",
+      "type": "number",
+      "default": 20,
+      "min": 0,
+      "max": 255,
+      "step": 1,
+      "unit": "0-255",
+      "label": "每多连对一个，强度增加",
+      "description": "之后每多连对一题，跳蛋强度递增的幅度",
+      "group": "reward",
+      "device": "vibrator"
+    },
+    {
+      "key": "vibeMaxStrength",
+      "type": "number",
+      "default": 255,
+      "min": 0,
+      "max": 255,
+      "step": 1,
+      "unit": "0-255",
+      "label": "最高强度",
+      "description": "跳蛋震动强度递增的上限",
+      "group": "reward",
+      "device": "vibrator",
+      "test": { "kind": "hold", "device": "vibrator" }
+    },
+    {
+      "key": "vibeDuration",
+      "type": "number",
+      "default": 5,
+      "min": 1,
+      "max": 60,
+      "step": 1,
+      "unit": "秒",
+      "label": "起始时长",
+      "description": "刚达到连对数时的震动时长；震动期间再次答对会按新时长重新计时",
+      "group": "reward",
+      "device": "vibrator"
+    },
+    {
+      "key": "vibeDurationStep",
+      "type": "number",
+      "default": 1,
+      "min": 0,
+      "max": 30,
+      "step": 1,
+      "unit": "秒",
+      "label": "每多连对一个，时长增加",
+      "description": "之后每多连对一题，震动时长递增的秒数",
+      "group": "reward",
+      "device": "vibrator"
+    },
+    {
+      "key": "vibeMaxDuration",
+      "type": "number",
+      "default": 20,
+      "min": 1,
+      "max": 120,
+      "step": 1,
+      "unit": "秒",
+      "label": "最长时长",
+      "description": "跳蛋震动时长递增的上限",
+      "group": "reward",
+      "device": "vibrator"
+    },
+    {
+      "key": "totalTime",
+      "type": "number",
+      "default": 0,
+      "min": 0,
+      "max": 600,
+      "step": 1,
+      "unit": "分钟",
+      "label": "整体时间上限（0=不限）",
+      "description": "从开始答题起算，到时自动结束、保存进度并解锁；0 表示不限时",
+      "group": "advanced"
+    },
+    {
+      "key": "allowUnsafeIntensity",
+      "type": "boolean",
+      "default": false,
+      "label": "允许超过 30V",
+      "description": "关闭时电击强度上限钳制为 30V；开启后最高可设 100V，请谨慎使用",
+      "group": "advanced",
+      "device": "shock",
+      "required": false
+    },
+    {
+      "key": "manualStart",
+      "type": "boolean",
+      "default": false,
+      "label": "等待手动开启",
+      "description": "开启后点击开始答题会先进入等待页并保持解锁，按下自动锁按键或点击页面确认后才上锁开答",
+      "group": "advanced",
+      "device": "lock",
+      "required": false
+    }
+  ],
+  "i18n": {
+    "en": {
+      "title": "QA Quiz",
+      "description": "Multiple-choice QA quiz supporting tap, keyboard, and offline voice commands on both PC and mobile. Includes built-in banks and local JSON import. Wrong answers, timeouts, or skips trigger a shock (capped at 30V by default) and requeue the question. Optional auto lock and vibrator streak rewards supported.",
+      "howTo": "1. Connect the required shock device and attach pads. Auto lock and vibrator (streak rewards) are optional.\n2. Pick a built-in bank or import a local JSON bank. Answer by tapping, keys 1-4, or offline voice ('first' to 'fourth', 'continue', 'don't know').\n3. Wrong answers, timeouts, or skips trigger a shock and send the question to the back of the queue. Answer every question correctly once to finish and unlock, or press Emergency Stop / Esc anytime.",
+      "devices": {
+        "shock": "Shock device",
+        "lock": "Auto lock",
+        "vibrator": "Vibrator"
+      },
+      "params": {
+        "questionTime": "Time per question (0 = none)",
+        "shockVoltage": "Shock intensity",
+        "shockDuration": "Shock duration",
+        "vibeStreak": "Streak to start rewards",
+        "vibeStrength": "Starting intensity",
+        "vibeStrengthStep": "Intensity step per extra correct",
+        "vibeMaxStrength": "Maximum intensity",
+        "vibeDuration": "Starting duration",
+        "vibeDurationStep": "Duration step per extra correct",
+        "vibeMaxDuration": "Maximum duration",
+        "totalTime": "Total time limit (0 = none)",
+        "allowUnsafeIntensity": "Allow intensity over 30V",
+        "manualStart": "Wait for manual start"
+      },
+      "paramDescriptions": {
+        "questionTime": "Countdown per question in seconds. Set to 0 for no limit.",
+        "shockVoltage": "Voltage for each shock penalty. Clamped to 30V unless 'Allow over 30V' is enabled.",
+        "shockDuration": "Duration of each shock penalty in seconds.",
+        "vibeStreak": "Start vibrator reward once consecutive correct answers reach this count. Resets on wrong, timeout, or skip.",
+        "vibeStrength": "Initial vibration intensity when streak threshold is reached.",
+        "vibeStrengthStep": "Intensity added for each additional consecutive correct answer.",
+        "vibeMaxStrength": "Maximum vibration intensity cap.",
+        "vibeDuration": "Initial vibration duration in seconds; restarts on further correct answers.",
+        "vibeDurationStep": "Extra vibration duration added per consecutive correct answer.",
+        "vibeMaxDuration": "Maximum vibration duration cap.",
+        "totalTime": "Maximum session duration from start; ends, saves progress, and unlocks when reached.",
+        "allowUnsafeIntensity": "When off, shock voltage is capped at 30V. Enable with extreme caution.",
+        "manualStart": "When on, waits unlocked until the auto lock button is pressed or Start Now is tapped."
+      },
+      "paramUnits": {
+        "questionTime": "s",
+        "shockVoltage": "V",
+        "shockDuration": "s",
+        "vibeStreak": "",
+        "vibeStrength": "0-255",
+        "vibeStrengthStep": "0-255",
+        "vibeMaxStrength": "0-255",
+        "vibeDuration": "s",
+        "vibeDurationStep": "s",
+        "vibeMaxDuration": "s",
+        "totalTime": "min"
+      }
+    }
+  },
+  "releaseNotes": "首发版本：支持双端离线语音口令与点选答题、内置与自定义 JSON 题库导入、电击 30V 安全上限护栏、自动锁手动开启与跳蛋连对递增奖励。"
+}
+</script>
+<script src="/bridge-api/device-api-bridge.js"></script>
+<script src="/bridge-api/game-i18n.js"></script>
+<script src="banks.js"></script>
+<script src="qa-core.js"></script>
+<script src="voice.js"></script>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0f172a;
+    --panel: #1e293b;
+    --deep: #0b1220;
+    --card: #162136;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --line: #334155;
+    --red: #ef4444;
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --blue: #2563eb;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); overflow-x: clip; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "PingFang SC", "Microsoft YaHei", sans-serif;
+    padding: 14px 14px calc(22px + env(safe-area-inset-bottom, 0px));
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, textarea { font-family: inherit; }
+  [hidden] { display: none !important; }
+  .qa-root { position: relative; width: 100%; max-width: 720px; margin: 0 auto; }
+  .qa-view { width: 100%; }
+
+  /* 顶栏 */
+  .qa-topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 2px 0 14px; }
+  .qa-title { display: flex; align-items: center; gap: 8px; font-size: 22px; font-weight: 800; color: #f8fafc; }
+  .qa-tag { padding: 2px 8px; border-radius: 999px; background: rgba(37, 99, 235, .18); color: #93c5fd; font-size: 11px; font-weight: 700; }
+  .qa-icon-btn {
+    width: 44px; height: 44px; flex: none; display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: #cbd5e1; cursor: pointer; padding: 0;
+  }
+  .qa-icon-btn:hover { color: #fff; border-color: #64748b; }
+  .qa-icon-btn svg { width: 22px; height: 22px; fill: currentColor; }
+
+  /* 首页卡片 */
+  .qa-hero {
+    background: linear-gradient(180deg, #1d2c48, #141f34);
+    border: 1px solid #2f405c;
+    border-radius: 20px;
+    padding: 18px;
+  }
+  .qa-hero-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .qa-hero-label { font-size: 12px; color: #93a8c8; letter-spacing: .3px; }
+  .qa-bank-title { margin-top: 4px; font-size: 21px; font-weight: 800; color: #f8fafc; line-height: 1.3; word-break: break-word; }
+  .qa-bank-desc { margin-top: 6px; font-size: 13px; line-height: 1.5; color: var(--muted); word-break: break-word; }
+  .qa-link-btn {
+    flex: none; min-height: 36px; padding: 4px 10px; border: 1px solid rgba(96, 165, 250, .35); border-radius: 10px;
+    background: rgba(37, 99, 235, .14); color: #93c5fd; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap;
+  }
+  .qa-link-btn:hover { background: rgba(37, 99, 235, .25); color: #dbeafe; }
+  .qa-progress-row { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; font-size: 13px; color: #cbd5e1; }
+  .qa-progress { height: 7px; margin-top: 8px; border-radius: 999px; background: rgba(148, 163, 184, .2); overflow: hidden; }
+  .qa-progress > i { display: block; height: 100%; width: 0; border-radius: 999px; background: linear-gradient(90deg, #3b82f6, #22c55e); transition: width .2s ease; }
+  .qa-hero-actions { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 16px; }
+  .qa-hero-actions.two { grid-template-columns: 1fr auto; }
+  .qa-btn-primary {
+    width: 100%; min-height: 56px; border: none; border-radius: 14px; background: var(--blue); color: #fff;
+    font-size: 18px; font-weight: 800; cursor: pointer; padding: 10px 16px;
+  }
+  .qa-btn-primary:hover:not(:disabled) { background: #1d4ed8; }
+  .qa-btn-primary:disabled { opacity: .45; cursor: default; }
+  .qa-btn-secondary {
+    min-height: 56px; padding: 10px 16px; border: 1px solid var(--line); border-radius: 14px;
+    background: rgba(15, 23, 42, .65); color: #e2e8f0; font-size: 15px; font-weight: 700; cursor: pointer; white-space: nowrap;
+  }
+  .qa-btn-secondary:hover:not(:disabled) { border-color: #64748b; color: #fff; }
+  .qa-hint { margin-top: 10px; text-align: center; font-size: 12px; color: #9fb3cf; line-height: 1.5; }
+  .qa-note {
+    margin-top: 12px; padding: 9px 12px; border-radius: 10px; background: #422006; border: 1px solid #92400e;
+    color: #fde68a; font-size: 13px; line-height: 1.5;
+  }
+  .qa-note.bad { background: #450a0a; border-color: #991b1b; color: #fecaca; }
+  .qa-note.ok { background: #052e16; border-color: #166534; color: #bbf7d0; }
+
+  /* 首页统计 */
+  .qa-stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+  .qa-stat-card {
+    background: var(--deep); border: 1px solid var(--line); border-radius: 14px; padding: 12px 8px; text-align: center;
+  }
+  .qa-stat-card b { display: block; font-size: 20px; font-weight: 800; color: #f8fafc; font-variant-numeric: tabular-nums; }
+  .qa-stat-card span { display: block; margin-top: 4px; font-size: 11px; color: var(--muted); }
+
+  /* 二级页头 */
+  .qa-page-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+  .qa-back {
+    min-height: 40px; padding: 4px 10px 4px 0; border: none; background: transparent;
+    color: #93c5fd; font-size: 16px; font-weight: 700; cursor: pointer;
+  }
+  .qa-back:hover { color: #bfdbfe; }
+  .qa-page-title { font-size: 20px; font-weight: 800; color: #f8fafc; }
+
+  /* 题库管理 */
+  .qa-section-title { margin: 16px 0 8px; font-size: 12px; font-weight: 700; letter-spacing: .5px; color: #93a8c8; }
+  .qa-bank-list { display: grid; gap: 10px; }
+  .qa-bank-item {
+    background: var(--deep); border: 1px solid var(--line); border-left: 4px solid #3b82f6;
+    border-radius: 14px; padding: 14px; display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  }
+  .qa-bank-item.active { border-color: #3b82f6; background: #0f1b33; }
+  .qa-bank-item.custom { border-left-color: #10b981; }
+  .qa-bank-main { flex: 1; min-width: 0; cursor: pointer; text-align: left; background: transparent; border: none; padding: 0; color: inherit; }
+  .qa-bank-item-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .qa-bank-item-name { font-size: 16px; font-weight: 800; color: #f8fafc; word-break: break-word; }
+  .qa-pill { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; background: rgba(148, 163, 184, .18); color: #cbd5e1; }
+  .qa-pill.current { background: rgba(59, 130, 246, .22); color: #93c5fd; }
+  .qa-pill.custom { background: rgba(16, 185, 129, .2); color: #6ee7b7; }
+  .qa-bank-item-desc { margin-top: 5px; font-size: 12px; color: var(--muted); line-height: 1.45; word-break: break-word; }
+  .qa-bank-item-meta { margin-top: 6px; font-size: 12px; color: #cbd5e1; }
+  .qa-del-btn {
+    flex: none; min-height: 36px; padding: 4px 10px; border: 1px solid rgba(239, 68, 68, .45); border-radius: 9px;
+    background: rgba(239, 68, 68, .12); color: #fca5a5; font-size: 12px; font-weight: 700; cursor: pointer;
+  }
+  .qa-del-btn:hover { background: rgba(239, 68, 68, .24); color: #fee2e2; }
+  .qa-empty { padding: 14px; border-radius: 12px; border: 1px dashed var(--line); color: var(--muted); font-size: 13px; text-align: center; }
+  .qa-import-card { margin-top: 16px; background: var(--deep); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+  .qa-file-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+  .qa-file-label {
+    display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 6px 14px;
+    border: 1px solid #475569; border-radius: 10px; background: var(--panel); color: #e2e8f0; font-size: 13px; font-weight: 700; cursor: pointer;
+  }
+  .qa-file-label:hover { border-color: #93c5fd; color: #fff; }
+  .qa-file-input { display: none; }
+  .qa-textarea {
+    width: 100%; min-height: 120px; padding: 10px 12px; border-radius: 11px; border: 1px solid var(--line);
+    background: #0f172a; color: #e2e8f0; font-size: 13px; line-height: 1.5; resize: vertical;
+  }
+  .qa-textarea:focus { outline: 2px solid rgba(59, 130, 246, .5); border-color: #3b82f6; }
+  .qa-import-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+  .qa-details { margin-top: 10px; font-size: 12px; color: var(--muted); }
+  .qa-details summary { cursor: pointer; color: #93c5fd; font-weight: 600; }
+  .qa-details pre {
+    margin: 8px 0 0; padding: 10px; border-radius: 10px; background: #090f1d; border: 1px solid var(--line);
+    color: #cbd5e1; overflow-x: auto; font-size: 11px; line-height: 1.45;
+  }
+
+  /* 设置页 */
+  .qa-settings-group { margin-top: 16px; }
+  .qa-settings-group h3 { margin: 0 0 6px; font-size: 12px; font-weight: 700; letter-spacing: .5px; color: #93a8c8; }
+  .qa-settings-box { background: var(--deep); border: 1px solid var(--line); border-radius: 16px; padding: 0 14px; }
+  .qa-set-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    min-height: 56px; padding: 8px 0; border-bottom: 1px solid rgba(51, 65, 85, .65);
+  }
+  .qa-set-row:last-child { border-bottom: none; }
+  .qa-set-label { font-size: 14px; color: #e2e8f0; }
+  .qa-stepper { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #0f172a; }
+  .qa-stepper button { width: 38px; height: 38px; border: none; background: var(--panel); color: #e2e8f0; font-size: 19px; line-height: 1; cursor: pointer; }
+  .qa-stepper button:hover { background: #334155; }
+  .qa-stepper input {
+    width: 56px; height: 38px; border: none; border-left: 1px solid var(--line); border-right: 1px solid var(--line);
+    background: transparent; color: #f8fafc; text-align: center; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; outline: none;
+  }
+  .qa-seg { display: inline-flex; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: #0f172a; }
+  .qa-seg button { min-width: 56px; height: 32px; border: none; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 700; cursor: pointer; }
+  .qa-seg button.on { background: var(--blue); color: #fff; }
+  .qa-switch {
+    position: relative; width: 50px; height: 28px; flex: none; border: none; border-radius: 999px;
+    background: #475569; cursor: pointer; padding: 0; transition: background .15s ease;
+  }
+  .qa-switch i { position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: left .15s ease; }
+  .qa-switch.on { background: var(--blue); }
+  .qa-switch.on i { left: 25px; }
+  .qa-settings-note { margin: 8px 2px 0; font-size: 12px; line-height: 1.5; color: #93a8c8; }
+
+  /* 答题页 */
+  .qa-status { display: grid; gap: 6px; padding-bottom: 8px; }
+  .qa-status-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .qa-home-btn {
+    flex: none; min-height: 36px; padding: 4px 8px 4px 0; border: none; background: transparent;
+    color: #93c5fd; font-size: 14px; font-weight: 700; cursor: pointer;
+  }
+  .qa-play-bank { flex: 1; min-width: 0; font-size: 14px; font-weight: 800; color: #f8fafc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .qa-voice-btn {
+    flex: none; min-height: 34px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px;
+    background: var(--panel); color: #cbd5e1; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;
+  }
+  .qa-voice-btn[aria-pressed="true"] { color: #86efac; border-color: var(--green); background: rgba(34, 197, 94, .12); }
+  .qa-status-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+  .qa-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 999px; background: var(--panel); white-space: nowrap; }
+  .qa-chip b { color: #f8fafc; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .qa-chip.hot { border: 1px solid rgba(245, 158, 11, .45); background: rgba(245, 158, 11, .14); }
+  .qa-chip.hot b { color: #fbbf24; }
+  .qa-qbar { height: 5px; border-radius: 999px; background: var(--panel); overflow: hidden; margin-bottom: 12px; }
+  .qa-qbar > i { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, #22c55e, #38bdf8); transition: width .12s linear; }
+  .qa-qbar > i.urgent { background: linear-gradient(90deg, #dc2626, #f97316); }
+
+  .qa-qcard {
+    position: relative; background: var(--deep); border: 1px solid var(--line); border-radius: 18px;
+    padding: 18px 16px;
+  }
+  .qa-qmeta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; font-size: 12px; color: #93a8c8; }
+  .qa-qmeta-right { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+  .qa-qtext { font-size: 19px; line-height: 1.55; font-weight: 700; color: #f8fafc; overflow-wrap: anywhere; word-break: break-word; }
+  .qa-shock {
+    width: 24px; height: 24px; flex: none; display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 50%; color: #fbbf24; background: #422006; border: 1px solid #92400e; pointer-events: none;
+  }
+  .qa-shock svg { width: 14px; height: 14px; fill: currentColor; }
+
+  /* 单列全宽自适应折行大触控选项卡片 */
+  .qa-options { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 12px; }
+  .qa-opt {
+    width: 100%; min-height: 54px; padding: 12px 14px; display: flex; align-items: flex-start; gap: 12px;
+    border: 2px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text);
+    font-size: 16px; line-height: 1.48; text-align: left; cursor: pointer;
+    transition: border-color .15s ease, background .15s ease, transform .1s ease;
+  }
+  .qa-opt:hover:not(:disabled) { border-color: #64748b; background: #26354d; }
+  .qa-opt:active:not(:disabled) { transform: scale(.992); }
+  .qa-opt:disabled { cursor: default; }
+  .qa-badge {
+    flex: none; width: 30px; height: 30px; margin-top: 1px; border-radius: 50%; background: var(--deep);
+    border: 1px solid #475569; color: #e2e8f0; display: inline-flex; align-items: center; justify-content: center;
+    font-size: 14px; font-weight: 800;
+  }
+  .qa-opt-text { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
+  .qa-opt-hint {
+    flex: none; margin-top: 3px; padding: 2px 7px; border-radius: 999px; background: rgba(15, 23, 42, .7);
+    border: 1px solid var(--line); font-size: 11px; color: var(--muted); white-space: nowrap; display: none;
+  }
+  body.voice-mode .qa-opt-hint { display: inline-flex; }
+  .qa-opt.correct { border-color: var(--green); background: rgba(34, 197, 94, .16); color: #dcfce7; }
+  .qa-opt.correct .qa-badge { border-color: var(--green); background: rgba(34, 197, 94, .22); color: #bbf7d0; }
+  .qa-opt.wrong { border-color: var(--red); background: rgba(239, 68, 68, .15); color: #fee2e2; animation: qa-shake .26s ease 2; }
+  .qa-opt.wrong .qa-badge { border-color: var(--red); background: rgba(239, 68, 68, .22); color: #fecaca; }
+  @keyframes qa-shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
+
+  /* 解析反馈区 */
+  .qa-answer {
+    margin-top: 12px; background: var(--deep); border: 1px solid var(--line); border-radius: 16px; padding: 14px;
+  }
+  .qa-answer.ok { border-color: rgba(34, 197, 94, .55); }
+  .qa-answer.bad { border-color: rgba(239, 68, 68, .55); }
+  .qa-answer-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .qa-answer-status { font-size: 15px; font-weight: 800; }
+  .qa-answer.ok .qa-answer-status { color: #4ade80; }
+  .qa-answer.bad .qa-answer-status { color: #f87171; }
+  .qa-answer-countdown { font-size: 12px; color: var(--muted); }
+  .qa-answer-correct { margin-top: 6px; font-size: 13px; color: #bbf7d0; line-height: 1.5; word-break: break-word; }
+  .qa-answer-exp { margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(51, 65, 85, .6); font-size: 13px; color: #cbd5e1; line-height: 1.55; word-break: break-word; }
+  .qa-answer-actions { margin-top: 12px; }
+
+  /* 底部工具条与急停（始终吸底可见） */
+  .qa-play-footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 14px;
+    padding: 10px 0 calc(10px + env(safe-area-inset-bottom, 0px));
+    background: var(--bg);
+    border-top: 1px solid var(--line);
+  }
+  .qa-footer-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .qa-skip-btn {
+    min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px;
+    background: var(--panel); color: #cbd5e1; font-size: 13px; font-weight: 700; cursor: pointer;
+  }
+  .qa-skip-btn:hover:not(:disabled) { border-color: #64748b; color: #fff; }
+  .qa-skip-btn:disabled { opacity: .45; cursor: default; }
+  .qa-voice {
+    display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 6px 11px;
+    border-radius: 999px; background: var(--panel); border: 1px solid var(--line); color: #e2e8f0; font-size: 12px; font-weight: 600;
+  }
+  .qa-voice i { width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
+  .qa-voice.recognizing i { background: var(--amber); }
+  .qa-voice.missed i, .qa-voice.error i { background: var(--red); }
+  .qa-stop-btn {
+    min-height: 44px; padding: 8px 16px; border: 1px solid #b91c1c; border-radius: 10px;
+    background: rgba(220, 38, 38, .22); color: #fecaca; font-size: 14px; font-weight: 800; cursor: pointer;
+  }
+  .qa-stop-btn:hover { background: #dc2626; color: #fff; }
+  .qa-kbd-hint { margin-top: 10px; font-size: 11px; color: #64748b; text-align: center; }
+
+  /* 等待页 & 结算页 */
+  .qa-center-card {
+    background: linear-gradient(180deg, #1a2742, #111a2e); border: 1px solid #2e405e;
+    border-radius: 20px; padding: 24px 18px; text-align: center;
+  }
+  .qa-center-card.done { background: linear-gradient(180deg, #0f2f23, #0b1f18); border-color: #1f6b4a; }
+  .qa-center-title { font-size: 24px; font-weight: 800; color: #f8fafc; margin: 0; }
+  .qa-center-card.done .qa-center-title { color: #4ade80; }
+  .qa-center-sub { margin: 10px 0 0; font-size: 14px; line-height: 1.55; color: #cbd5e1; }
+  .qa-done-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 18px 0; }
+  .qa-center-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 18px; }
+
+  /* Toast & Gate */
+  .qa-toast {
+    position: fixed; left: 50%; bottom: calc(74px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%);
+    z-index: 40; max-width: min(92vw, 440px); padding: 10px 16px; border-radius: 10px;
+    background: rgba(15, 23, 42, .96); border: 1px solid #475569; color: #f8fafc; font-size: 13px; text-align: center;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, .45); pointer-events: none;
+  }
+  .qa-gate {
+    position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center;
+    padding: 24px; background: rgba(9, 13, 22, .94);
+  }
+  .qa-gate-box { width: 100%; max-width: 400px; text-align: center; }
+  .qa-gate-box h2 { margin: 0 0 8px; font-size: 22px; color: #f8fafc; }
+  .qa-gate-box p { margin: 0 0 18px; font-size: 13px; line-height: 1.6; color: var(--muted); }
+
+  @media (max-width: 560px) {
+    body { padding: 10px 10px calc(18px + env(safe-area-inset-bottom, 0px)); }
+    .qa-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .qa-hero { padding: 15px 14px; border-radius: 16px; }
+    .qa-bank-title { font-size: 19px; }
+    .qa-qcard { padding: 14px 12px; border-radius: 15px; }
+    .qa-qtext { font-size: 17px; }
+    .qa-opt { min-height: 54px; padding: 11px 12px; gap: 10px; font-size: 15px; }
+    .qa-badge { width: 28px; height: 28px; font-size: 13px; }
+    .qa-opt-hint { font-size: 10px; padding: 2px 6px; }
+    .qa-done-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .qa-center-actions { grid-template-columns: 1fr; }
+    .qa-kbd-hint { display: none; }
+  }
+</style>
+</head>
+<body>
+  <div class="qa-root" id="qa-root">
+    <!-- 首页 -->
+    <section class="qa-view" id="qa-home">
+      <header class="qa-topbar">
+        <div class="qa-title">
+          <span data-en="QA Quiz">问答游戏</span>
+          <span class="qa-tag" id="qa-home-mode-tag" data-en="Voice">语音</span>
+        </div>
+        <button class="qa-icon-btn" id="qa-settings-btn" type="button" aria-label="设置" data-en-title="Settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.14 12.94a7.5 7.5 0 0 0 .06-.94 7.5 7.5 0 0 0-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.62l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.3 7.3 0 0 0-1.63-.94l-.36-2.54a.5.5 0 0 0-.5-.42h-3.84a.5.5 0 0 0-.5.42l-.36 2.54c-.59.24-1.13.56-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.86a.5.5 0 0 0 .12.62l2.03 1.58c-.04.31-.06.62-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.62l1.92 3.32a.5.5 0 0 0 .6.22l2.39-.96c.5.38 1.04.7 1.63.94l.36 2.54a.5.5 0 0 0 .5.42h3.84a.5.5 0 0 0 .5-.42l.36-2.54c.59-.24 1.13-.56 1.63-.94l2.39.96a.5.5 0 0 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.62l-2.03-1.58zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/></svg>
+        </button>
+      </header>
+
+      <div class="qa-hero">
+        <div class="qa-hero-head">
+          <div>
+            <div class="qa-hero-label" data-en="Current bank">当前题库</div>
+            <div class="qa-bank-title" id="qa-home-bank">—</div>
+          </div>
+          <button class="qa-link-btn" id="qa-change-bank" type="button" data-en="Switch bank">切换题库</button>
+        </div>
+        <div class="qa-bank-desc" id="qa-home-desc"></div>
+        <div class="qa-progress-row">
+          <span id="qa-home-progress-text">已完成 0 / 0 题</span>
+          <span id="qa-home-progress-pct">0%</span>
+        </div>
+        <div class="qa-progress"><i id="qa-home-progress-bar"></i></div>
+        <div class="qa-hero-actions" id="qa-hero-actions">
+          <button class="qa-btn-primary" id="qa-start-btn" type="button" data-en="Start Quiz">开始答题</button>
+          <button class="qa-btn-secondary" id="qa-restart-btn" type="button" data-en="Restart" hidden>重新开始</button>
+        </div>
+        <div class="qa-hint" id="qa-lock-hint" hidden></div>
+        <div class="qa-note" id="qa-voice-note" hidden data-en="Speech recognition unavailable. Switched to tap mode.">语音识别不可用，已改用点选</div>
+      </div>
+
+      <div class="qa-stat-grid">
+        <div class="qa-stat-card"><b id="qa-stat-correct">0</b><span data-en="Correct">已答对</span></div>
+        <div class="qa-stat-card"><b id="qa-stat-wrong">0</b><span data-en="Wrong">错题次数</span></div>
+        <div class="qa-stat-card"><b id="qa-stat-streak">0</b><span data-en="Best streak">最高连对</span></div>
+        <div class="qa-stat-card"><b id="qa-stat-input">语音</b><span data-en="Input">当前输入</span></div>
+      </div>
+    </section>
+
+    <!-- 题库管理 -->
+    <section class="qa-view" id="qa-banks" hidden>
+      <header class="qa-page-head">
+        <button class="qa-back" id="qa-banks-back" type="button">‹ <span data-en="Back">返回</span></button>
+        <div class="qa-page-title" data-en="Question Banks">题库管理</div>
+      </header>
+      <div class="qa-section-title" data-en="Built-in Banks">内置题库</div>
+      <div class="qa-bank-list" id="qa-builtin-list"></div>
+      <div class="qa-section-title" data-en="Custom Banks">自定义题库</div>
+      <div class="qa-bank-list" id="qa-custom-list"></div>
+      <div class="qa-import-card">
+        <div class="qa-section-title" style="margin-top:0" data-en="Import Bank (JSON)">导入题库（JSON）</div>
+        <div class="qa-file-row">
+          <label class="qa-file-label" for="qa-import-file" data-en="Choose JSON file">选择本地 JSON 文件</label>
+          <input class="qa-file-input" id="qa-import-file" type="file" accept=".json,application/json" />
+          <span class="qa-bank-item-desc" style="margin-top:0" data-en="Or paste bank JSON">或粘贴题库 JSON 内容</span>
+        </div>
+        <textarea class="qa-textarea" id="qa-import-text" placeholder='{"title":"自定义题库","questions":[{"question":"题目","options":["选项1","选项2"],"correct":0,"explanation":"解析"}]}'></textarea>
+        <div class="qa-note bad" id="qa-import-error" hidden></div>
+        <div class="qa-note ok" id="qa-import-ok" hidden></div>
+        <div class="qa-import-actions">
+          <button class="qa-btn-primary" id="qa-import-btn" type="button" style="min-height:46px;font-size:15px" data-en="Import & Use">导入并切换</button>
+        </div>
+        <details class="qa-details">
+          <summary data-en="View JSON format example">查看 JSON 格式示例</summary>
+          <pre>{
+  "title": "我的题库",
+  "description": "题库简介（可选）",
+  "questions": [
+    {
+      "question": "题干内容？",
+      "options": ["选项一", "选项二", "选项三", "选项四"],
+      "correct": 0,
+      "explanation": "解析说明（可选）"
+    }
+  ]
+}</pre>
+        </details>
+      </div>
+    </section>
+
+    <!-- 游戏内设置 -->
+    <section class="qa-view" id="qa-settings" hidden>
+      <header class="qa-page-head">
+        <button class="qa-back" id="qa-settings-back" type="button">‹ <span data-en="Back">返回</span></button>
+        <div class="qa-page-title" data-en="Settings">设置</div>
+      </header>
+      <div class="qa-settings-group">
+        <h3 data-en="Quiz Settings">答题设置</h3>
+        <div class="qa-settings-box">
+          <div class="qa-set-row">
+            <span class="qa-set-label" data-en="Time per question (s, 0=none)">每题限时（秒，0=不限）</span>
+            <span class="qa-stepper" data-key="questionTime" data-min="0" data-max="300" data-step="5">
+              <button type="button" data-delta="-5">−</button>
+              <input type="number" inputmode="numeric" aria-label="每题限时" />
+              <button type="button" data-delta="5">+</button>
+            </span>
+          </div>
+          <div class="qa-set-row">
+            <span class="qa-set-label" data-en="Input mode">输入方式</span>
+            <span class="qa-seg" id="qa-set-inputMode">
+              <button type="button" data-value="touch" data-en="Tap">点选</button>
+              <button type="button" data-value="voice" data-en="Voice">语音</button>
+            </span>
+          </div>
+          <div class="qa-set-row">
+            <span class="qa-set-label" data-en="Shuffle questions">乱序出题</span>
+            <button class="qa-switch" id="qa-set-shuffleQuestions" type="button" role="switch" aria-checked="false" aria-label="乱序出题"><i></i></button>
+          </div>
+          <div class="qa-set-row">
+            <span class="qa-set-label" data-en="Shock on Skip / Don't know">「不会/跳过」也电击</span>
+            <button class="qa-switch on" id="qa-set-punishUnknown" type="button" role="switch" aria-checked="true" aria-label="不会跳过也电击"><i></i></button>
+          </div>
+        </div>
+      </div>
+      <div class="qa-settings-group">
+        <h3 data-en="Shock Settings">电击惩罚</h3>
+        <div class="qa-settings-box">
+          <div class="qa-set-row">
+            <span class="qa-set-label" data-en="Shock intensity (V)">电击强度（V）</span>
+            <span class="qa-stepper" data-key="shockVoltage" data-min="10" data-max="100" data-step="1">
+              <button type="button" data-delta="-1">−</button>
+              <input type="number" inputmode="numeric" aria-label="电击强度" />
+              <button type="button" data-delta="1">+</button>
+            </span>
+          </div>
+          <div class="qa-set-row">
+            <span class="qa-set-label" data-en="Shock duration (s)">电击持续时间（秒）</span>
+            <span class="qa-stepper" data-key="shockDuration" data-min="1" data-max="10" data-step="1">
+              <button type="button" data-delta="-1">−</button>
+              <input type="number" inputmode="numeric" aria-label="电击持续时间" />
+              <button type="button" data-delta="1">+</button>
+            </span>
+          </div>
+        </div>
+        <div class="qa-note" id="qa-voltage-guard-note"></div>
+        <div class="qa-settings-note" data-en="Changes here are saved locally; client config changes take precedence">这里的修改只保存在本机；在客户端配置页修改后以配置页为准</div>
+      </div>
+    </section>
+
+    <!-- 等待手动开启 -->
+    <section class="qa-view" id="qa-wait" hidden>
+      <div class="qa-center-card">
+        <h2 class="qa-center-title" data-en="Waiting for Manual Start">等待手动开启</h2>
+        <p class="qa-center-sub" data-en="Press the button on the auto lock, or tap below to start and lock now">请按下自动锁上的按钮，或点击下方按钮立即开始答题并上锁</p>
+        <div class="qa-center-actions">
+          <button class="qa-btn-primary" id="qa-wait-start" type="button" data-en="Start Now">立即开始</button>
+          <button class="qa-btn-secondary" id="qa-wait-cancel" type="button" data-en="Cancel">取消返回</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 答题页 -->
+    <section class="qa-view" id="qa-play" hidden>
+      <header class="qa-status">
+        <div class="qa-status-top">
+          <button class="qa-home-btn" id="qa-home-btn" type="button">‹ <span data-en="Home">首页</span></button>
+          <span class="qa-play-bank" id="qa-play-bank">—</span>
+          <button class="qa-voice-btn" id="qa-voice-toggle" type="button" aria-pressed="false" data-en="Enable voice">开启语音</button>
+        </div>
+        <div class="qa-status-chips">
+          <span class="qa-chip"><span data-en="Progress">进度</span> <b id="qa-progress">0/0</b></span>
+          <span class="qa-chip" id="qa-streak-chip"><span data-en="Streak">连对</span> <b id="qa-streak">0</b></span>
+          <span class="qa-chip"><span data-en="Total">总时间</span> <b id="qa-total">不限</b></span>
+        </div>
+      </header>
+      <div class="qa-qbar" id="qa-qbar-wrap"><i id="qa-qbar" style="width:100%"></i></div>
+
+      <div class="qa-qcard">
+        <div class="qa-qmeta">
+          <span id="qa-q-index">第 1 / 1 题</span>
+          <span class="qa-qmeta-right">
+            <span id="qa-q-left">剩余 1 题</span>
+            <span class="qa-shock" id="qa-shock" role="status" aria-label="电击中" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 10-13h-7l1-7z"/></svg>
+            </span>
+          </span>
+        </div>
+        <div class="qa-qtext" id="qa-question">—</div>
+      </div>
+
+      <div class="qa-options" id="qa-options">
+        <button class="qa-opt" type="button" data-index="1"><span class="qa-badge">1</span><span class="qa-opt-text"></span><span class="qa-opt-hint" data-en="1st">第一个</span></button>
+        <button class="qa-opt" type="button" data-index="2"><span class="qa-badge">2</span><span class="qa-opt-text"></span><span class="qa-opt-hint" data-en="2nd">第二个</span></button>
+        <button class="qa-opt" type="button" data-index="3"><span class="qa-badge">3</span><span class="qa-opt-text"></span><span class="qa-opt-hint" data-en="3rd">第三个</span></button>
+        <button class="qa-opt" type="button" data-index="4"><span class="qa-badge">4</span><span class="qa-opt-text"></span><span class="qa-opt-hint" data-en="4th">第四个</span></button>
+      </div>
+
+      <section class="qa-answer" id="qa-answer" hidden>
+        <div class="qa-answer-head">
+          <span class="qa-answer-status" id="qa-answer-status"></span>
+          <span class="qa-answer-countdown" id="qa-answer-countdown"></span>
+        </div>
+        <div class="qa-answer-correct" id="qa-answer-correct"></div>
+        <div class="qa-answer-exp" id="qa-answer-exp" hidden></div>
+        <div class="qa-answer-actions">
+          <button class="qa-btn-primary" id="qa-continue" type="button" style="min-height:46px;font-size:15px" data-en="Continue">继续</button>
+        </div>
+      </section>
+
+      <div class="qa-kbd-hint" data-en="Keys: 1-4 answer, Enter/Space next, Esc emergency stop">快捷键：1~4 作答，Enter/Space 下一题，Esc 急停</div>
+      <div class="qa-play-footer">
+        <div class="qa-footer-left">
+          <button class="qa-skip-btn" id="qa-unknown" type="button" data-en="Don't know / Skip">不会 / 跳过</button>
+          <div class="qa-voice" id="qa-voice" hidden><i></i><span id="qa-voice-text" data-en="Listening">监听中</span></div>
+        </div>
+        <button class="qa-stop-btn" id="qa-stop-btn" type="button" data-en="Emergency Stop">紧急停止</button>
+      </div>
+    </section>
+
+    <!-- 通关 / 结束结算页 -->
+    <section class="qa-view" id="qa-done" hidden>
+      <div class="qa-center-card done" id="qa-done-card">
+        <h2 class="qa-center-title" id="qa-done-title" data-en="Quiz Complete!">通关完成！</h2>
+        <p class="qa-center-sub" id="qa-done-sub" data-en="All questions answered correctly. Outputs stopped and unlocked.">本次答完所有题目，已自动停止输出并解锁</p>
+        <div class="qa-done-stats">
+          <div class="qa-stat-card"><b id="qa-done-total">0</b><span data-en="Total">总题数</span></div>
+          <div class="qa-stat-card"><b id="qa-done-correct">0</b><span data-en="Correct">已答对</span></div>
+          <div class="qa-stat-card"><b id="qa-done-wrong">0</b><span data-en="Wrong">错题次数</span></div>
+          <div class="qa-stat-card"><b id="qa-done-acc">—</b><span data-en="Accuracy">正确率</span></div>
+          <div class="qa-stat-card"><b id="qa-done-time">0:00</b><span data-en="Time">用时</span></div>
+          <div class="qa-stat-card"><b id="qa-done-streak">0</b><span data-en="Best streak">最高连对</span></div>
+        </div>
+        <div class="qa-center-actions">
+          <button class="qa-btn-primary" id="qa-play-again" type="button" data-en="Play Again">再来一轮</button>
+          <button class="qa-btn-secondary" id="qa-done-home" type="button" data-en="Back to Home">返回首页</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div class="qa-toast" id="qa-toast" hidden></div>
+  <div class="qa-gate" id="qa-gate" hidden>
+    <div class="qa-gate-box">
+      <h2 data-en="Tap to Enable Voice">点一下开启语音</h2>
+      <p data-en="Voice mode needs one tap to enable the microphone.">语音模式需要一次点击才能启用麦克风</p>
+      <button class="qa-btn-primary" id="qa-gate-btn" type="button" data-en="Start">开始</button>
+    </div>
+  </div>
+
+  <script src="i18n.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
