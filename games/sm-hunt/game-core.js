@@ -18,7 +18,7 @@
 // 非法来源/组合拒绝并记入快照 lastError。
 
 const GAME_ID = 'sm-hunt';
-const VERSION = '1.0.3';
+const VERSION = '1.0.4';
 const TITLE = 'SM狩猎';
 
 const MAX_VOLTAGE_HARD = 36;

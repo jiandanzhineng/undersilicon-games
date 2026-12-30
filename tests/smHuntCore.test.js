@@ -162,7 +162,7 @@ describe('sm-hunt 纯函数与元数据', () => {
   test('核心与 manifest 版本、设备槽、参数完全对齐且禁止 hidden', () => {
     const manifest = manifestOf('sm-hunt');
     assert.equal(GAME_ID, 'sm-hunt');
-    assert.equal(VERSION, '1.0.3');
+    assert.equal(VERSION, '1.0.4');
     assert.equal(manifest.id, GAME_ID);
     assert.equal(manifest.version, VERSION);
     assert.equal(manifest.runtime, 'host');
@@ -1354,8 +1354,8 @@ describe('action 权限与页面', () => {
     assert.ok(html.includes('id="mDevicesText"'));
     assert.ok(html.includes('跑动保护（实验）') && html.includes('本版不生效'));
     assert.ok(html.includes('随时点【停止】全停') && !html.includes('安全词'));
-    assert.ok(!html.includes('id="sHero"') && html.includes('id="rScale1"') && html.includes('id="rScale3"'));
-    assert.ok(html.includes('"version": "1.0.3"'));
+    assert.ok(!html.includes('id="sHero"') && html.includes('id="rScale1"') && html.includes('id="rScale3"') && html.includes('id="radarHeading"'));
+    assert.ok(html.includes('"version": "1.0.4"'));
     assert.ok(html.includes('"shockMinGapMs"') && html.includes('"default": 800'));
     assert.ok(html.includes('"deviceReconnectHintSec"') && html.includes('"default": 10'));
     assert.ok(html.includes('/bridge-api/game-runtime-bridge.js'));
@@ -2134,6 +2134,12 @@ describe('game.js 运行时（M/S 视图）', () => {
     // reportPosition → action pos who=s
     assert.equal(g.ctx.window.reportPosition(12.3, 45.6, 7), true);
     assert.deepEqual(lastSent(g), { action: 'pos', payload: { lat: 12.3, lon: 45.6, acc: 7, who: 's' } });
+
+    // reportHeading → 旋转中心朝向箭头
+    assert.equal(g.el('#radarHeading').classList.contains('hidden'), true);
+    assert.equal(g.ctx.window.reportHeading(35), true);
+    assert.equal(g.el('#radarHeading').classList.contains('hidden'), false);
+    assert.equal(g.el('#radarHeading').getAttribute('transform'), 'rotate(35.0 120 120)');
 
     // 扫描按钮
     g.el('#scanBtn').trigger('click');

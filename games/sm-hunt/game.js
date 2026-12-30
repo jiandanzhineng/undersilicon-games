@@ -41,6 +41,9 @@
   var cachedScan = null;
   var cachedScanAt = 0;
   var cachedGameStartMs = null;
+  var headingDeg = null;
+  var compassBound = false;
+  var compassPermAsked = false;
   var toastTimer = null;
   var dragging = '';
   var draggingUntil = 0;
@@ -79,12 +82,71 @@
     send('pos', { lat: la, lon: lo, acc: Number.isFinite(ac) && ac >= 0 ? ac : 0 });
     return true;
   }
+  function renderHeading() {
+    var g = $('#radarHeading');
+    if (!g) return;
+    if (headingDeg == null || !Number.isFinite(headingDeg)) {
+      g.classList.add('hidden');
+      return;
+    }
+    var deg = ((headingDeg % 360) + 360) % 360;
+    g.setAttribute('transform', 'rotate(' + deg.toFixed(1) + ' 120 120)');
+    g.classList.remove('hidden');
+  }
+
+  function reportHeading(deg) {
+    var n = Number(deg);
+    if (!Number.isFinite(n)) return false;
+    headingDeg = ((n % 360) + 360) % 360;
+    renderHeading();
+    return true;
+  }
+
+  function onDeviceOrientation(ev) {
+    if (!ev) return;
+    var deg = null;
+    if (typeof ev.webkitCompassHeading === 'number' && Number.isFinite(ev.webkitCompassHeading)) {
+      deg = ev.webkitCompassHeading;
+    } else if (typeof ev.alpha === 'number' && Number.isFinite(ev.alpha)) {
+      var scr = (typeof screen !== 'undefined' && screen.orientation && typeof screen.orientation.angle === 'number')
+        ? screen.orientation.angle : (typeof window !== 'undefined' && typeof window.orientation === 'number' ? window.orientation : 0);
+      deg = (360 - ev.alpha + scr) % 360;
+    }
+    if (deg != null) reportHeading(deg);
+  }
+
+  function startCompass() {
+    if (compassBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    compassBound = true;
+    if ('ondeviceorientationabsolute' in window) {
+      window.addEventListener('deviceorientationabsolute', onDeviceOrientation, true);
+    } else {
+      window.addEventListener('deviceorientation', onDeviceOrientation, true);
+    }
+  }
+
+  function requestCompassOnGesture() {
+    if (compassPermAsked || typeof window === 'undefined') return;
+    var DOE = window.DeviceOrientationEvent;
+    if (DOE && typeof DOE.requestPermission === 'function') {
+      compassPermAsked = true;
+      try {
+        var p = DOE.requestPermission();
+        if (p && typeof p.then === 'function') p.then(function (r) { if (r === 'granted') startCompass(); }).catch(function () {});
+      } catch (_) {}
+    } else {
+      startCompass();
+    }
+  }
+
   if (typeof window !== 'undefined') {
     window.reportPosition = reportPosition;
+    window.reportHeading = reportHeading;
     window.SmHunt = {
       role: role,
       mode: mode,
       reportPosition: reportPosition,
+      reportHeading: reportHeading,
       send: send,
       getSnapshot: function () { return lastSnapshot; },
     };
@@ -694,7 +756,8 @@
   }
 
   function bindControls() {
-    bind('#scanBtn', 'click', function () { send('scan', {}); });
+    bind('#scanBtn', 'click', function () { requestCompassOnGesture(); send('scan', {}); });
+    bind('#radar', 'click', requestCompassOnGesture);
     bind('#jamVibeBtn', 'click', function () { send('jam-vibe', {}); });
     bind('#jamShockBtn', 'click', function () { send('jam-shock', {}); });
     bind('#caughtBtn', 'click', function () { send('caught', {}); });
@@ -732,6 +795,11 @@
     if (viewM) viewM.classList.toggle('hidden', role !== 'm');
     if (typeof GameI18n !== 'undefined' && GameI18n.apply) GameI18n.apply();
     bindControls();
+    if (role === 's') {
+      var DOE = typeof window !== 'undefined' ? window.DeviceOrientationEvent : null;
+      if (!DOE || typeof DOE.requestPermission !== 'function') startCompass();
+      renderHeading();
+    }
     setConn(bridge ? 'wait' : 'lost');
     setInterval(tick, 250);
     if (bridge) {

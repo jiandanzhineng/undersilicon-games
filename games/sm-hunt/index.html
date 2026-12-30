@@ -10,8 +10,8 @@
   "title": "SM狩猎",
   "description": "M 带着跳蛋躲藏，S 在公园里追：距离越近震动越强，进入 120 米电击提醒，S 可用扫描和干扰，M 掌控电击强度、暂停与停止。",
   "howTo": "1. 两人进同一远程房间，M 做执行端并映射跳蛋（必需）、电击设备与自动锁（可选）\n2. M 设置电压上限（最高 36）与震动上限，确认是否开启电击\n3. 开始后进入躲藏期，M 出发、S 原地等\n4. 狩猎期 S 靠距离档、扫描和两种干扰追人；M 靠跳蛋节奏和强度判断远近\n5. M 可随时点【停止】全停；结束后进入集合阶段共享位置",
-  "version": "1.0.3",
-  "releaseNotes": "优化 S 控制端界面：移除顶部持续震动卡片，以扫描雷达图和下方动作为主；雷达三圈标明对应米数刻度并按规整量程缩放；持续保留上次扫描结果并实时显示距上次扫描的时间。",
+  "version": "1.0.4",
+  "releaseNotes": "S 控制端雷达中心新增手机朝向箭头与视锥指示，随手机罗盘实时旋转指向当前朝向。",
   "runtime": "host",
   "core": "game-core.js",
   "events": "v2",
@@ -888,7 +888,9 @@ input[type=range]{width:100%;height:36px;accent-color:var(--danger);background:t
 .r-cross{stroke:rgba(120,150,190,.14);stroke-width:1}
 .r-dir{fill:var(--dim);font:10px var(--mono);text-anchor:middle;dominant-baseline:middle}
 .r-scale{fill:rgba(54,224,200,.82);font:9px var(--mono);text-anchor:start;dominant-baseline:middle}
-.r-self{fill:var(--cyan)}
+.r-self{fill:var(--cyan);stroke:#081018;stroke-width:1.5}
+.r-cone{fill:rgba(54,224,200,.18)}
+.r-arrow{fill:var(--cyan);stroke:#fff;stroke-width:1.2;stroke-linejoin:round}
 .r-dot{fill:var(--amber);stroke:#fff;stroke-width:1.5}
 .r-dot.live{fill:var(--ok)}
 .r-err{fill:rgba(255,176,32,.14);stroke:rgba(255,176,32,.55);stroke-width:1;stroke-dasharray:4 3}
@@ -945,6 +947,10 @@ input[type=range]{width:100%;height:36px;accent-color:var(--danger);background:t
           <text class="r-scale" id="rScale1" x="124" y="88">50m</text>
           <text class="r-scale" id="rScale2" x="124" y="54">100m</text>
           <text class="r-scale" id="rScale3" x="124" y="24">150m</text>
+          <g id="radarHeading" class="hidden" transform="rotate(0 120 120)">
+            <path class="r-cone" d="M120,120 L105,86 A37,37 0 0,1 135,86 Z"></path>
+            <polygon class="r-arrow" points="120,101 127,118 120,114 113,118"></polygon>
+          </g>
           <circle class="r-self" cx="120" cy="120" r="4"></circle>
           <g id="radarScan" class="hidden">
             <circle id="radarErr" class="r-err" cx="120" cy="120" r="0"></circle>
