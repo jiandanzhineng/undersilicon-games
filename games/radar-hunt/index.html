@@ -1,0 +1,1075 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title data-en="Radar Hunt">雷达追猎</title>
+<script type="application/json" id="game-manifest">
+{
+  "id": "radar-hunt",
+  "title": "雷达追猎",
+  "description": "M 带着跳蛋躲藏，S 在公园里追：距离越近震动越强，进入 120 米电击提醒，S 可用扫描和干扰，M 掌控电击强度、暂停与停止。",
+  "howTo": "1. 两人进同一远程房间，M 做执行端并映射跳蛋（必需）、电击设备与自动锁（可选）\n2. M 设置电压上限（最高 36）与震动上限，确认是否开启电击\n3. 开始后进入躲藏期，M 出发、S 原地等\n4. 狩猎期 S 靠距离档、扫描和两种干扰追人；M 靠跳蛋节奏和强度判断远近\n5. M 可随时点【停止】全停；结束后进入集合阶段共享位置",
+  "version": "1.0.0",
+  "releaseNotes": "首发版本：距离感应震动与电击追逐，支持扫描雷达（含米数刻度、上次扫描保留、手机朝向箭头）、震动/电击干扰、电子围栏、自动锁与设备断连自动重连。",
+  "runtime": "host",
+  "core": "game-core.js",
+  "events": "v2",
+  "maxVoltage": 36,
+  "devices": [
+    {
+      "id": "toy",
+      "label": "跳蛋",
+      "capabilities": [
+        "strength"
+      ],
+      "required": true
+    },
+    {
+      "id": "shock",
+      "label": "电击设备",
+      "capabilities": [
+        "shock"
+      ],
+      "required": false
+    },
+    {
+      "id": "restraint",
+      "label": "自动锁",
+      "capabilities": [
+        "lock"
+      ],
+      "required": false
+    }
+  ],
+  "params": [
+    {
+      "key": "fenceRadiusM",
+      "type": "number",
+      "default": 250,
+      "label": "围栏半径",
+      "description": "以开局位置为圆心的围栏半径，超出算违规",
+      "group": "core",
+      "required": true,
+      "unit": "米",
+      "min": 100,
+      "max": 600,
+      "step": 10
+    },
+    {
+      "key": "hideMin",
+      "type": "number",
+      "default": 3,
+      "label": "躲藏期",
+      "description": "躲藏期时长，M 先出发，S 原地等",
+      "group": "core",
+      "required": true,
+      "unit": "分钟",
+      "min": 1,
+      "max": 10,
+      "step": 1
+    },
+    {
+      "key": "huntMin",
+      "type": "number",
+      "default": 30,
+      "label": "狩猎期",
+      "description": "狩猎期时长，时间到 M 胜",
+      "group": "core",
+      "required": true,
+      "unit": "分钟",
+      "min": 10,
+      "max": 90,
+      "step": 1
+    },
+    {
+      "key": "shockEnabled",
+      "type": "boolean",
+      "default": false,
+      "label": "开启电击",
+      "description": "电击总开关，默认关闭；M 随时可改",
+      "group": "core",
+      "required": true
+    },
+    {
+      "key": "shockVoltage",
+      "type": "number",
+      "default": 15,
+      "label": "电击强度",
+      "description": "每次电击的电压，硬上限 36V；M 随时可改",
+      "group": "core",
+      "required": true,
+      "unit": "V",
+      "min": 0,
+      "max": 36,
+      "step": 1
+    },
+    {
+      "key": "vibeMaxPct",
+      "type": "number",
+      "default": 100,
+      "label": "震动上限",
+      "description": "震动上限，所有震动百分比都相对它；M 随时可改",
+      "group": "core",
+      "required": true,
+      "unit": "%",
+      "min": 10,
+      "max": 100,
+      "step": 5
+    },
+    {
+      "key": "deviceReconnectHintSec",
+      "type": "number",
+      "default": 10,
+      "label": "设备断连提示阈值",
+      "description": "设备蓝牙断连超过该时长时加强提示；仅提示，不会结束本局",
+      "group": "core",
+      "required": false,
+      "unit": "秒",
+      "min": 3,
+      "max": 120,
+      "step": 1
+    },
+    {
+      "key": "silentDistM",
+      "type": "number",
+      "default": 200,
+      "label": "静默距离",
+      "description": "超过这个距离完全不震",
+      "group": "distance",
+      "required": false,
+      "unit": "米",
+      "min": 80,
+      "max": 500,
+      "step": 10
+    },
+    {
+      "key": "continuousStartM",
+      "type": "number",
+      "default": 120,
+      "label": "持续震动起点",
+      "description": "低于这个距离改为持续震动并触发进入提醒",
+      "group": "distance",
+      "required": false,
+      "unit": "米",
+      "min": 40,
+      "max": 500,
+      "step": 10
+    },
+    {
+      "key": "maxVibeDistM",
+      "type": "number",
+      "default": 5,
+      "label": "最强震动距离",
+      "description": "达到这个距离震动到 100%",
+      "group": "distance",
+      "required": false,
+      "unit": "米",
+      "min": 0,
+      "max": 20,
+      "step": 1
+    },
+    {
+      "key": "veryNearDistM",
+      "type": "number",
+      "default": 20,
+      "label": "很近档距离",
+      "description": "S 屏幕「很近」档的分界距离",
+      "group": "distance",
+      "required": false,
+      "unit": "米",
+      "min": 5,
+      "max": 60,
+      "step": 5
+    },
+    {
+      "key": "nearDistM",
+      "type": "number",
+      "default": 60,
+      "label": "近段距离",
+      "description": "「近」档分界，也是近段电击的分界",
+      "group": "distance",
+      "required": false,
+      "unit": "米",
+      "min": 10,
+      "max": 120,
+      "step": 5
+    },
+    {
+      "key": "intervalMaxSec",
+      "type": "number",
+      "default": 10,
+      "label": "最长间隔",
+      "description": "静默距离处每几下之间的间隔",
+      "group": "vibe",
+      "required": false,
+      "unit": "秒",
+      "min": 2,
+      "max": 30,
+      "step": 0.5
+    },
+    {
+      "key": "intervalMinSec",
+      "type": "number",
+      "default": 1.5,
+      "label": "最短间隔",
+      "description": "持续震动起点处每几下之间的间隔",
+      "group": "vibe",
+      "required": false,
+      "unit": "秒",
+      "min": 0.5,
+      "max": 5,
+      "step": 0.5
+    },
+    {
+      "key": "baseVibePct",
+      "type": "number",
+      "default": 30,
+      "label": "间隔/起始强度",
+      "description": "间隔震动的强度，也是 120 米处持续震动的起始强度",
+      "group": "vibe",
+      "required": false,
+      "unit": "%",
+      "min": 5,
+      "max": 80,
+      "step": 5
+    },
+    {
+      "key": "strengthCurve",
+      "type": "enum",
+      "default": "linear",
+      "label": "强度曲线",
+      "description": "持续震动随距离升高的曲线",
+      "group": "vibe",
+      "required": false,
+      "enum": [
+        "linear",
+        "fast"
+      ],
+      "enumLabels": {
+        "linear": "线性",
+        "fast": "越近越快"
+      }
+    },
+    {
+      "key": "entryReminderEnabled",
+      "type": "boolean",
+      "default": true,
+      "label": "进入提醒",
+      "description": "首次进入持续震动起点时电一下提醒",
+      "group": "shock",
+      "required": false
+    },
+    {
+      "key": "entryReminderMs",
+      "type": "number",
+      "default": 1000,
+      "label": "提醒时长",
+      "description": "进入提醒电击的时长",
+      "group": "shock",
+      "required": false,
+      "unit": "ms",
+      "min": 200,
+      "max": 2000,
+      "step": 100
+    },
+    {
+      "key": "entryReminderRepeat",
+      "type": "boolean",
+      "default": false,
+      "label": "重复提醒",
+      "description": "回到 150 米外再进入时重新提醒",
+      "group": "shock",
+      "required": false
+    },
+    {
+      "key": "farShockIntervalSec",
+      "type": "number",
+      "default": 10,
+      "label": "远段电击间隔",
+      "description": "120～近段距离之间的定时电击间隔",
+      "group": "shock",
+      "required": false,
+      "unit": "秒",
+      "min": 3,
+      "max": 60,
+      "step": 1
+    },
+    {
+      "key": "nearShockIntervalSec",
+      "type": "number",
+      "default": 5,
+      "label": "近段电击间隔",
+      "description": "近段距离以内的定时电击间隔",
+      "group": "shock",
+      "required": false,
+      "unit": "秒",
+      "min": 2,
+      "max": 30,
+      "step": 1
+    },
+    {
+      "key": "shockDurationMs",
+      "type": "number",
+      "default": 500,
+      "label": "单次电击时长",
+      "description": "距离/出界/干扰单次电击时长",
+      "group": "shock",
+      "required": false,
+      "unit": "ms",
+      "min": 200,
+      "max": 2000,
+      "step": 100
+    },
+    {
+      "key": "shockMinGapMs",
+      "type": "number",
+      "default": 800,
+      "label": "电击最小断电间隔",
+      "description": "两次电击之间强制断电的最短时间（下限 500ms）",
+      "group": "shock",
+      "required": false,
+      "unit": "ms",
+      "min": 500,
+      "max": 3000,
+      "step": 100
+    },
+    {
+      "key": "runGuard",
+      "type": "boolean",
+      "default": true,
+      "label": "跑动保护（实验）",
+      "description": "实验项：依赖 running 信号，平台暂未提供，本版不生效；M 随时可改",
+      "group": "shock",
+      "required": false
+    },
+    {
+      "key": "scanDelaySec",
+      "type": "number",
+      "default": 60,
+      "label": "扫描延迟",
+      "description": "扫描显示多少秒前的位置",
+      "group": "scan",
+      "required": false,
+      "unit": "秒",
+      "min": 15,
+      "max": 180,
+      "step": 5
+    },
+    {
+      "key": "scanCooldownSec",
+      "type": "number",
+      "default": 120,
+      "label": "扫描冷却",
+      "description": "两次扫描之间的冷却",
+      "group": "scan",
+      "required": false,
+      "unit": "秒",
+      "min": 30,
+      "max": 600,
+      "step": 10
+    },
+    {
+      "key": "scanMaxCount",
+      "type": "number",
+      "default": 8,
+      "label": "扫描次数",
+      "description": "每局最多扫描次数",
+      "group": "scan",
+      "required": false,
+      "unit": "次",
+      "min": 0,
+      "max": 30,
+      "step": 1
+    },
+    {
+      "key": "jamVibeSec",
+      "type": "number",
+      "default": 15,
+      "label": "震动干扰时长",
+      "description": "震动干扰持续时间",
+      "group": "jam",
+      "required": false,
+      "unit": "秒",
+      "min": 5,
+      "max": 60,
+      "step": 1
+    },
+    {
+      "key": "jamVibeCooldownSec",
+      "type": "number",
+      "default": 45,
+      "label": "震动干扰冷却",
+      "description": "震动干扰冷却",
+      "group": "jam",
+      "required": false,
+      "unit": "秒",
+      "min": 15,
+      "max": 300,
+      "step": 5
+    },
+    {
+      "key": "jamShockCount",
+      "type": "number",
+      "default": 3,
+      "label": "电击干扰次数",
+      "description": "电击干扰窗口内随机电击次数",
+      "group": "jam",
+      "required": false,
+      "unit": "次",
+      "min": 1,
+      "max": 10,
+      "step": 1
+    },
+    {
+      "key": "jamShockWindowSec",
+      "type": "number",
+      "default": 10,
+      "label": "电击干扰窗口",
+      "description": "电击干扰窗口时长",
+      "group": "jam",
+      "required": false,
+      "unit": "秒",
+      "min": 5,
+      "max": 30,
+      "step": 1
+    },
+    {
+      "key": "jamShockCooldownSec",
+      "type": "number",
+      "default": 90,
+      "label": "电击干扰冷却",
+      "description": "电击干扰冷却",
+      "group": "jam",
+      "required": false,
+      "unit": "秒",
+      "min": 30,
+      "max": 600,
+      "step": 10
+    },
+    {
+      "key": "fenceWarnDistM",
+      "type": "number",
+      "default": 30,
+      "label": "围栏预警距离",
+      "description": "离围栏边界多近时提醒 M",
+      "group": "fence",
+      "required": false,
+      "unit": "米",
+      "min": 0,
+      "max": 100,
+      "step": 5
+    },
+    {
+      "key": "outOfBoundsGraceSec",
+      "type": "number",
+      "default": 15,
+      "label": "出界确认时长",
+      "description": "连续在界外多久才确认出界",
+      "group": "fence",
+      "required": false,
+      "unit": "秒",
+      "min": 0,
+      "max": 60,
+      "step": 1
+    },
+    {
+      "key": "outOfBoundsLoseSec",
+      "type": "number",
+      "default": 120,
+      "label": "出界判负时长",
+      "description": "确认出界后持续多久判 S 胜",
+      "group": "fence",
+      "required": false,
+      "unit": "秒",
+      "min": 30,
+      "max": 600,
+      "step": 10
+    },
+    {
+      "key": "outOfBoundsShockIntervalSec",
+      "type": "number",
+      "default": 5,
+      "label": "出界电击间隔",
+      "description": "出界期间定时电击间隔",
+      "group": "fence",
+      "required": false,
+      "unit": "秒",
+      "min": 2,
+      "max": 30,
+      "step": 1
+    },
+    {
+      "key": "gpsAccuracyLimitM",
+      "type": "number",
+      "default": 40,
+      "label": "定位误差上限",
+      "description": "定位误差超过它时不判围栏",
+      "group": "fence",
+      "required": false,
+      "unit": "米",
+      "min": 10,
+      "max": 100,
+      "step": 5
+    },
+    {
+      "key": "gpsStaleSec",
+      "type": "number",
+      "default": 10,
+      "label": "GPS 失效时长",
+      "description": "位置多久未更新视为 GPS 失效（默认 10 秒），失效即全局停电并冻结计时",
+      "group": "fence",
+      "required": false,
+      "unit": "秒",
+      "min": 5,
+      "max": 60,
+      "step": 1
+    },
+    {
+      "key": "pauseMaxCount",
+      "type": "number",
+      "default": 2,
+      "label": "暂停次数",
+      "description": "每局最多暂停次数",
+      "group": "pause",
+      "required": false,
+      "unit": "次",
+      "min": 0,
+      "max": 5,
+      "step": 1
+    },
+    {
+      "key": "pauseMaxSec",
+      "type": "number",
+      "default": 180,
+      "label": "每次暂停最长",
+      "description": "每次暂停最长多久，到点自动恢复",
+      "group": "pause",
+      "required": false,
+      "unit": "秒",
+      "min": 60,
+      "max": 600,
+      "step": 30
+    },
+    {
+      "key": "punishSec",
+      "type": "number",
+      "default": 60,
+      "label": "惩罚时长",
+      "description": "S 胜后惩罚环节时长",
+      "group": "punish",
+      "required": false,
+      "unit": "秒",
+      "min": 0,
+      "max": 300,
+      "step": 10
+    },
+    {
+      "key": "punishMaxShocks",
+      "type": "number",
+      "default": 10,
+      "label": "最多电击次数",
+      "description": "惩罚环节最多电击次数",
+      "group": "punish",
+      "required": false,
+      "unit": "次",
+      "min": 0,
+      "max": 30,
+      "step": 1
+    },
+    {
+      "key": "useLock",
+      "type": "boolean",
+      "default": true,
+      "label": "使用自动锁",
+      "description": "连了自动锁就在开局上锁",
+      "group": "lock",
+      "required": false
+    },
+    {
+      "key": "unlockOnPause",
+      "type": "boolean",
+      "default": false,
+      "label": "暂停时开锁",
+      "description": "暂停时开锁、恢复时重新上锁",
+      "group": "lock",
+      "required": false
+    },
+    {
+      "key": "gatherMaxMin",
+      "type": "number",
+      "default": 10,
+      "label": "集合最长时长",
+      "description": "集合阶段最长时长，0 为不限时",
+      "group": "gather",
+      "required": false,
+      "unit": "分钟",
+      "min": 0,
+      "max": 30,
+      "step": 1
+    },
+    {
+      "key": "caughtNearSec",
+      "type": "number",
+      "default": 3,
+      "label": "抓到判定时长",
+      "description": "蓝牙接近需持续多久才判定抓到",
+      "group": "scan",
+      "required": false,
+      "unit": "秒",
+      "min": 1,
+      "max": 10,
+      "step": 1
+    },
+    {
+      "key": "caughtCooldownSec",
+      "type": "number",
+      "default": 10,
+      "label": "抓到冷却",
+      "description": "抓到失败后的冷却",
+      "group": "scan",
+      "required": false,
+      "unit": "秒",
+      "min": 0,
+      "max": 60,
+      "step": 1
+    }
+  ],
+  "permissions": [
+    "location",
+    "bluetooth-beacon"
+  ],
+  "i18n": {
+    "en": {
+      "title": "Radar Hunt",
+      "description": "M hides with a vibrator while S hunts in the park: the closer S gets, the stronger the vibration, with a shock reminder inside 120 m. S has scans and jams; M controls shock voltage, pause and stop.",
+      "howTo": "1. Both join the same remote room; M runs the host and maps a vibrator (required), plus optional shock and auto-lock devices\n2. M sets the voltage cap (up to 36) and vibe max, and whether shock is on\n3. After start comes the hide phase: M heads out while S waits\n4. During the hunt S uses distance bands, scans and two jams; M reads distance from vibration rhythm and strength\n5. M can tap Stop at any time to stop everything; after the game the gather phase shares positions",
+      "releaseNotes": "Initial release: distance-sensing vibration and shock pursuit with scan radar (distance rings, last-scan persistence, phone compass heading), vibe/shock jams, geofence, auto-lock, and seamless device reconnect.",
+      "devices": {
+        "toy": "Vibrator",
+        "shock": "Shock device",
+        "restraint": "Auto lock"
+      },
+      "params": {
+        "fenceRadiusM": "Fence radius",
+        "hideMin": "Hide time",
+        "huntMin": "Hunt time",
+        "shockEnabled": "Enable shock",
+        "shockVoltage": "Shock voltage",
+        "vibeMaxPct": "Vibe max",
+        "deviceReconnectHintSec": "Device reconnect hint threshold",
+        "silentDistM": "Silent distance",
+        "continuousStartM": "Continuous start",
+        "maxVibeDistM": "Max vibration distance",
+        "veryNearDistM": "Very near band",
+        "nearDistM": "Near distance",
+        "intervalMaxSec": "Longest interval",
+        "intervalMinSec": "Shortest interval",
+        "baseVibePct": "Base vibe level",
+        "strengthCurve": "Strength curve",
+        "entryReminderEnabled": "Entry reminder",
+        "entryReminderMs": "Reminder duration",
+        "entryReminderRepeat": "Repeat reminder",
+        "farShockIntervalSec": "Far shock interval",
+        "nearShockIntervalSec": "Near shock interval",
+        "shockDurationMs": "Shock duration",
+        "shockMinGapMs": "Min shock off gap",
+        "runGuard": "Run guard (experimental)",
+        "scanDelaySec": "Scan delay",
+        "scanCooldownSec": "Scan cooldown",
+        "scanMaxCount": "Max scans",
+        "jamVibeSec": "Vibe jam duration",
+        "jamVibeCooldownSec": "Vibe jam cooldown",
+        "jamShockCount": "Shock jam count",
+        "jamShockWindowSec": "Shock jam window",
+        "jamShockCooldownSec": "Shock jam cooldown",
+        "fenceWarnDistM": "Fence warning",
+        "outOfBoundsGraceSec": "Out-of-bounds grace",
+        "outOfBoundsLoseSec": "Out-of-bounds lose time",
+        "outOfBoundsShockIntervalSec": "Out-of-bounds shock interval",
+        "gpsAccuracyLimitM": "GPS accuracy limit",
+        "gpsStaleSec": "GPS stale time",
+        "pauseMaxCount": "Max pauses",
+        "pauseMaxSec": "Max pause length",
+        "punishSec": "Punish duration",
+        "punishMaxShocks": "Max punish shocks",
+        "useLock": "Use auto lock",
+        "unlockOnPause": "Unlock on pause",
+        "gatherMaxMin": "Gather max time",
+        "caughtNearSec": "Caught hold time",
+        "caughtCooldownSec": "Caught cooldown"
+      },
+      "enumLabels": {
+        "strengthCurve": {
+          "linear": "Linear",
+          "fast": "Faster when closer"
+        }
+      },
+      "paramDescriptions": {
+        "fenceRadiusM": "Radius around the start position; leaving it is a violation.",
+        "hideMin": "How long M gets to hide before the hunt starts.",
+        "huntMin": "Hunt duration; when it runs out, M wins.",
+        "shockEnabled": "Master shock switch, off by default; M can change it anytime.",
+        "shockVoltage": "Voltage per shock, hard cap 36V; M can change it anytime.",
+        "vibeMaxPct": "Vibration ceiling that all percentages refer to; M can change it anytime.",
+        "deviceReconnectHintSec": "Show a stronger hint after a device has been disconnected this long; hint only, never ends the game.",
+        "silentDistM": "No vibration beyond this distance.",
+        "continuousStartM": "Below this distance vibration becomes continuous and the entry reminder fires.",
+        "maxVibeDistM": "Vibration reaches 100% at this distance.",
+        "veryNearDistM": "Distance boundary for the S \"very near\" band.",
+        "nearDistM": "Boundary for the \"near\" band and the near shock interval.",
+        "intervalMaxSec": "Interval between pulses at the silent distance.",
+        "intervalMinSec": "Interval between pulses at the continuous start distance.",
+        "baseVibePct": "Strength of interval pulses and of continuous vibration at the start distance.",
+        "strengthCurve": "How continuous vibration rises as distance closes.",
+        "entryReminderEnabled": "Shock once when entering the continuous range for the first time.",
+        "entryReminderMs": "Duration of the entry reminder shock.",
+        "entryReminderRepeat": "Re-arm the reminder after going back beyond 150 m.",
+        "farShockIntervalSec": "Interval between timed shocks between the continuous start and the near distance.",
+        "nearShockIntervalSec": "Interval between timed shocks inside the near distance.",
+        "shockDurationMs": "Duration of one distance, fence or jam shock.",
+        "shockMinGapMs": "Minimum forced off time between two shocks (floor 500 ms).",
+        "runGuard": "Experimental: depends on the running signal, which the platform does not provide yet; inactive in this version. M can change it anytime.",
+        "scanDelaySec": "How many seconds old the scanned position is.",
+        "scanCooldownSec": "Cooldown between scans.",
+        "scanMaxCount": "Maximum scans per game.",
+        "jamVibeSec": "How long the vibration jam lasts.",
+        "jamVibeCooldownSec": "Cooldown of the vibration jam.",
+        "jamShockCount": "Number of random shocks in the shock jam window.",
+        "jamShockWindowSec": "Window length of the shock jam.",
+        "jamShockCooldownSec": "Cooldown of the shock jam.",
+        "fenceWarnDistM": "Distance from the fence edge that triggers a warning.",
+        "outOfBoundsGraceSec": "Continuous time outside before it counts as out of bounds.",
+        "outOfBoundsLoseSec": "Time outside after confirmation before S wins.",
+        "outOfBoundsShockIntervalSec": "Shock interval while out of bounds.",
+        "gpsAccuracyLimitM": "Ignore fence judgement when accuracy is worse than this.",
+        "gpsStaleSec": "Position age that counts as GPS lost (default 10 s); all outputs stop and timers freeze.",
+        "pauseMaxCount": "Maximum pauses per game.",
+        "pauseMaxSec": "Maximum length of one pause; auto-resumes when reached.",
+        "punishSec": "Punishment phase length after S wins.",
+        "punishMaxShocks": "Maximum manual shocks during punishment.",
+        "useLock": "Lock the restraint at the start when one is mapped.",
+        "unlockOnPause": "Unlock during pause and re-lock on resume.",
+        "gatherMaxMin": "Maximum gather duration; 0 means no limit.",
+        "caughtNearSec": "How long proximity must hold to confirm a catch.",
+        "caughtCooldownSec": "Cooldown after an invalid catch attempt."
+      },
+      "units": {
+        "fenceRadiusM": "m",
+        "hideMin": "min",
+        "huntMin": "min",
+        "shockVoltage": "V",
+        "vibeMaxPct": "%",
+        "deviceReconnectHintSec": "s",
+        "silentDistM": "m",
+        "continuousStartM": "m",
+        "maxVibeDistM": "m",
+        "veryNearDistM": "m",
+        "nearDistM": "m",
+        "intervalMaxSec": "s",
+        "intervalMinSec": "s",
+        "baseVibePct": "%",
+        "entryReminderMs": "ms",
+        "farShockIntervalSec": "s",
+        "nearShockIntervalSec": "s",
+        "shockDurationMs": "ms",
+        "shockMinGapMs": "ms",
+        "scanDelaySec": "s",
+        "scanCooldownSec": "s",
+        "scanMaxCount": "times",
+        "jamVibeSec": "s",
+        "jamVibeCooldownSec": "s",
+        "jamShockCount": "times",
+        "jamShockWindowSec": "s",
+        "jamShockCooldownSec": "s",
+        "fenceWarnDistM": "m",
+        "outOfBoundsGraceSec": "s",
+        "outOfBoundsLoseSec": "s",
+        "outOfBoundsShockIntervalSec": "s",
+        "gpsAccuracyLimitM": "m",
+        "gpsStaleSec": "s",
+        "pauseMaxCount": "times",
+        "pauseMaxSec": "s",
+        "punishSec": "s",
+        "punishMaxShocks": "times",
+        "gatherMaxMin": "min",
+        "caughtNearSec": "s",
+        "caughtCooldownSec": "s"
+      }
+    }
+  }
+}
+</script>
+<script src="/bridge-api/device-api-bridge.js"></script>
+<script src="/bridge-api/game-runtime-bridge.js"></script>
+<script src="/bridge-api/game-i18n.js"></script>
+<style>
+:root{
+  --bg:#080a10; --panel:#121620; --panel-2:#171c28; --line:rgba(120,150,190,.18); --line-strong:rgba(120,150,190,.38);
+  --text:#e8eef7; --dim:#8b97ab; --cyan:#36e0c8; --amber:#ffb020; --danger:#ff4d6d; --ok:#45e08a; --violet:#a78bfa;
+  --mono:ui-monospace,"JetBrains Mono",Consolas,"Courier New",monospace;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{min-height:100%}
+body{
+  margin:0;color:var(--text);font-family:var(--sans);line-height:1.4;
+  background:radial-gradient(900px 520px at 50% -10%,rgba(54,224,200,.10),transparent 62%),var(--bg);
+}
+.shell{max-width:560px;margin:0 auto;padding:max(12px,env(safe-area-inset-top)) 14px max(26px,env(safe-area-inset-bottom));display:grid;gap:12px}
+.top{display:flex;flex-direction:column;gap:8px}
+.brand{display:flex;align-items:baseline;gap:10px}
+.brand b{font-size:20px;letter-spacing:.12em;color:#f2f8ff}
+.brand span{font:11px var(--mono);color:var(--dim);letter-spacing:.14em}
+.pills{display:flex;gap:6px;flex-wrap:wrap}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border:1px solid var(--line);border-radius:999px;background:rgba(255,255,255,.03);font:11px var(--mono);letter-spacing:.04em;color:var(--dim)}
+.pill strong{color:var(--text);font-weight:600}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--dim)}
+.pill[data-tone="ok"] .dot{background:var(--ok);box-shadow:0 0 7px var(--ok)}
+.pill[data-tone="warn"] .dot{background:var(--amber);box-shadow:0 0 7px var(--amber)}
+.pill[data-tone="danger"] .dot{background:var(--danger);box-shadow:0 0 7px var(--danger)}
+.pill[data-tone="cyan"] .dot{background:var(--cyan);box-shadow:0 0 7px var(--cyan)}
+.view{display:grid;gap:12px}
+.hidden{display:none!important}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px;display:grid;gap:10px}
+.panel h3{margin:0;font:11px var(--mono);font-weight:600;letter-spacing:.16em;color:var(--dim);text-transform:uppercase}
+.row{display:flex;align-items:center;gap:10px}
+.between{justify-content:space-between}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.meta{font:12px var(--mono);color:var(--dim)}
+.meta b{color:var(--text)}
+.hero{text-align:center;padding:20px 14px;min-height:190px;align-content:center}
+.hero-label{font-size:clamp(46px,15vw,86px);font-weight:800;line-height:1.05;letter-spacing:.04em;color:#fff;text-shadow:0 0 26px rgba(54,224,200,.25)}
+.hero-label[data-tone="danger"]{color:#ffd5dd;text-shadow:0 0 26px rgba(255,77,109,.45)}
+.hero-label[data-tone="warn"]{color:#ffe7bb;text-shadow:0 0 26px rgba(255,176,32,.35)}
+.hero-label[data-tone="ok"]{color:#c9ffe2;text-shadow:0 0 26px rgba(69,224,138,.35)}
+.hero-label[data-tone="dim"]{color:var(--dim);text-shadow:none}
+.hero-sub{font-size:17px;font-weight:600;color:var(--text)}
+.hero-extra{font:13px var(--mono);color:var(--dim);min-height:18px}
+.btn{
+  appearance:none;border:1px solid var(--line-strong);background:var(--panel-2);color:var(--text);
+  font:700 16px var(--sans);letter-spacing:.03em;border-radius:14px;padding:14px 12px;min-height:54px;cursor:pointer;
+  transition:transform .06s ease,opacity .12s ease,background .12s ease;
+}
+.btn:active{transform:scale(.985)}
+.btn.big{min-height:64px;font-size:19px}
+.btn.primary{border-color:rgba(54,224,200,.55);background:rgba(54,224,200,.14);color:#d8fff8}
+.btn.danger{border-color:rgba(255,77,109,.55);background:rgba(255,77,109,.14);color:#ffdbe2}
+.btn.warn{border-color:rgba(255,176,32,.55);background:rgba(255,176,32,.12);color:#ffe9c4}
+.btn.ok{border-color:rgba(69,224,138,.55);background:rgba(69,224,138,.12);color:#d3ffe5}
+.btn:disabled,.btn.is-disabled{opacity:.38;cursor:default}
+.btn .sub{display:block;font:11px var(--mono);font-weight:500;color:var(--dim);margin-top:2px}
+.hint{font:12px var(--mono);color:var(--dim);line-height:1.5;min-height:16px}
+.banner{padding:10px 12px;border-radius:12px;border:1px solid rgba(255,176,32,.5);background:rgba(255,176,32,.12);color:#ffe9c4;font-weight:600;text-align:center}
+.banner.danger{border-color:rgba(255,77,109,.55);background:rgba(255,77,109,.14);color:#ffdbe2}
+.banner.ok{border-color:rgba(69,224,138,.5);background:rgba(69,224,138,.12);color:#d3ffe5}
+.meter{height:16px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid var(--line);overflow:hidden}
+.meter i{display:block;height:100%;width:0%;background:linear-gradient(90deg,var(--cyan),var(--amber),var(--danger));transition:width .18s linear}
+.switch{position:relative;display:inline-flex;width:56px;height:32px;flex:0 0 auto}
+.switch input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
+.switch span{position:absolute;inset:0;border-radius:999px;background:rgba(255,255,255,.08);border:1px solid var(--line-strong);transition:background .15s ease}
+.switch span::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#cfd8e6;transition:transform .15s ease}
+.switch input:checked + span{background:rgba(255,77,109,.45);border-color:rgba(255,77,109,.7)}
+.switch input:checked + span::after{transform:translateX(24px);background:#fff}
+.field{display:grid;gap:8px;font-size:15px;font-weight:600}
+.field span{display:flex;justify-content:space-between;align-items:baseline}
+.field b{font:600 18px var(--mono);color:var(--cyan)}
+input[type=range]{width:100%;height:36px;accent-color:var(--danger);background:transparent}
+.kv{display:flex;justify-content:space-between;gap:12px;font-size:14px;color:var(--dim);padding:4px 0;border-bottom:1px dashed rgba(120,150,190,.12)}
+.kv:last-child{border-bottom:none}
+.kv b{color:var(--text);font-family:var(--mono);font-weight:600;text-align:right}
+.foot{display:flex;justify-content:space-between;gap:10px;font:11px var(--mono);color:var(--dim);min-height:16px}
+#lastErrorText{color:var(--amber)}
+.toast{position:fixed;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);max-width:92vw;padding:10px 14px;border-radius:12px;background:#1b2232;border:1px solid var(--line-strong);color:#fff;font-size:14px;font-weight:600;box-shadow:0 8px 30px rgba(0,0,0,.45);z-index:20}
+.radar-wrap{display:grid;grid-template-columns:1fr;gap:10px;justify-items:center}
+#radar{width:100%;max-width:290px;height:auto;display:block;margin:0 auto}
+.r-ring{fill:none;stroke:rgba(120,150,190,.24);stroke-width:1}
+.r-ring.outer{stroke:rgba(54,224,200,.32)}
+.r-cross{stroke:rgba(120,150,190,.14);stroke-width:1}
+.r-dir{fill:var(--dim);font:10px var(--mono);text-anchor:middle;dominant-baseline:middle}
+.r-scale{fill:rgba(54,224,200,.82);font:9px var(--mono);text-anchor:start;dominant-baseline:middle}
+.r-self{fill:var(--cyan);stroke:#081018;stroke-width:1.5}
+.r-cone{fill:rgba(54,224,200,.18)}
+.r-arrow{fill:var(--cyan);stroke:#fff;stroke-width:1.2;stroke-linejoin:round}
+.r-dot{fill:var(--amber);stroke:#fff;stroke-width:1.5}
+.r-dot.live{fill:var(--ok)}
+.r-err{fill:rgba(255,176,32,.14);stroke:rgba(255,176,32,.55);stroke-width:1;stroke-dasharray:4 3}
+.r-err.live{fill:rgba(69,224,138,.14);stroke:rgba(69,224,138,.55)}
+.scan-info{width:100%;text-align:center;font:13px var(--mono);color:var(--text);line-height:1.55;padding:8px 10px;border-radius:12px;background:rgba(255,255,255,.03);border:1px solid var(--line)}
+.scan-info b{font-size:20px;display:block;color:#fff}
+.scan-info .dim{color:var(--dim);font-size:12px;display:block}
+.gather-box{display:grid;gap:6px;font:13px var(--mono);color:var(--text)}
+.gather-box b{color:var(--ok)}
+.confirm-card{border-color:rgba(255,77,109,.65);background:linear-gradient(180deg,rgba(255,77,109,.18),rgba(255,176,32,.10));animation:confirmPulse 1.2s ease-in-out infinite}
+.confirm-title{font-size:24px;font-weight:800;color:#fff;text-align:center;letter-spacing:1px}
+.confirm-sub{font:13px var(--mono);color:#ffd9df;text-align:center;margin-top:4px;min-height:16px}
+.confirm-actions{margin-top:10px}
+@keyframes confirmPulse{0%,100%{box-shadow:0 0 0 1px rgba(255,77,109,.25),0 0 0 rgba(255,77,109,0)}50%{box-shadow:0 0 0 2px rgba(255,77,109,.65),0 0 26px rgba(255,77,109,.35)}}
+@media(min-width:640px){
+  .shell{padding-top:20px}
+  .panel{padding:16px}
+}
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="top">
+    <div class="brand">
+      <span id="roleBadge">--</span>
+    </div>
+    <div class="pills">
+      <span class="pill" id="connPill" data-tone="warn"><i class="dot"></i><span id="connText" data-en="Waiting">等待</span></span>
+      <span class="pill" data-tone="cyan"><span data-en="Phase">阶段</span> <strong id="phaseText">--</strong></span>
+      <span class="pill"><span data-en="Clock">倒计时</span> <strong id="clockText">--:--</strong></span>
+      <span class="pill"><span data-en="Lock">锁</span> <strong id="lockText">--</strong></span>
+    </div>
+  </header>
+  <div id="banner" class="banner hidden"></div>
+
+  <main id="viewS" class="view hidden">
+    <section class="panel">
+      <div class="row between">
+        <h3 data-en="Radar">扫描雷达</h3>
+        <span class="meta" id="sScanMeta">0/8 · --</span>
+      </div>
+      <div class="radar-wrap">
+        <svg id="radar" viewBox="0 0 240 240" role="img" aria-label="radar">
+          <circle class="r-ring outer" cx="120" cy="120" r="102"></circle>
+          <circle class="r-ring" cx="120" cy="120" r="68"></circle>
+          <circle class="r-ring" cx="120" cy="120" r="34"></circle>
+          <line class="r-cross" x1="120" y1="14" x2="120" y2="226"></line>
+          <line class="r-cross" x1="14" y1="120" x2="226" y2="120"></line>
+          <text class="r-dir" x="120" y="10">N</text>
+          <text class="r-dir" x="232" y="120">E</text>
+          <text class="r-dir" x="120" y="233">S</text>
+          <text class="r-dir" x="8" y="120">W</text>
+          <text class="r-scale" id="rScale1" x="124" y="88">50m</text>
+          <text class="r-scale" id="rScale2" x="124" y="54">100m</text>
+          <text class="r-scale" id="rScale3" x="124" y="24">150m</text>
+          <g id="radarHeading" class="hidden" transform="rotate(0 120 120)">
+            <path class="r-cone" d="M120,120 L105,86 A37,37 0 0,1 135,86 Z"></path>
+            <polygon class="r-arrow" points="120,101 127,118 120,114 113,118"></polygon>
+          </g>
+          <circle class="r-self" cx="120" cy="120" r="4"></circle>
+          <g id="radarScan" class="hidden">
+            <circle id="radarErr" class="r-err" cx="120" cy="120" r="0"></circle>
+            <circle id="radarDot" class="r-dot" cx="120" cy="120" r="6"></circle>
+          </g>
+          <g id="radarLive" class="hidden">
+            <circle id="radarLiveErr" class="r-err live" cx="120" cy="120" r="0"></circle>
+            <circle id="radarLiveDot" class="r-dot live" cx="120" cy="120" r="7"></circle>
+          </g>
+        </svg>
+        <div class="scan-info" id="scanInfo"></div>
+      </div>
+      <button type="button" id="scanBtn" class="btn primary big"><span data-en="Scan">扫描</span><span class="sub" id="scanBtnSub"></span></button>
+    </section>
+
+    <section class="panel">
+      <h3 data-en="Jams">干扰</h3>
+      <div class="grid2">
+        <button type="button" id="jamVibeBtn" class="btn danger"><span data-en="Vibe jam">震动干扰</span><span class="sub" id="jamVibeSub"></span></button>
+        <button type="button" id="jamShockBtn" class="btn danger"><span data-en="Shock jam">电击干扰</span><span class="sub" id="jamShockSub"></span></button>
+      </div>
+      <div class="hint" id="jamHint"></div>
+    </section>
+
+    <section class="panel">
+      <button type="button" id="caughtBtn" class="btn warn big"><span data-en="Caught">抓到</span><span class="sub" id="caughtBtnSub"></span></button>
+      <div class="hint" id="caughtHint"></div>
+    </section>
+
+    <section class="panel hidden" id="sPunishPanel">
+      <div class="row between">
+        <h3 data-en="Punishment">惩罚环节</h3>
+        <span class="meta" id="punishMeta"></span>
+      </div>
+      <button type="button" id="punishShockBtn" class="btn danger big"><span data-en="Shock">电击</span><span class="sub" id="punishShockSub"></span></button>
+      <div class="hint" id="punishHint"></div>
+    </section>
+
+    <section class="panel hidden" id="sGatherPanel">
+      <h3 data-en="Gather">集合</h3>
+      <div class="gather-box" id="sGatherInfo"></div>
+      <button type="button" id="sGatheredBtn" class="btn ok big" data-en="Gathered">已集合</button>
+    </section>
+  </main>
+
+  <main id="viewM" class="view hidden">
+    <section class="panel confirm-card hidden" id="mConfirmCard">
+      <div class="confirm-title" data-en="S says they caught you">S 说抓到你了</div>
+      <div class="confirm-sub" id="mConfirmSub"></div>
+      <div class="grid2 confirm-actions">
+        <button type="button" id="confirmCaughtBtn" class="btn ok big" data-en="Confirm caught">确认被抓</button>
+        <button type="button" id="denyCaughtBtn" class="btn danger big" data-en="Not caught">没抓到</button>
+      </div>
+    </section>
+
+    <section class="panel hero">
+      <div class="hero-label" id="mStateLabel">--</div>
+      <div class="hero-sub" id="mStateSub"></div>
+      <div class="meter"><i id="mVibeBar"></i></div>
+      <div class="row between">
+        <span class="meta">震动 <b id="mVibeText">0%</b></span>
+        <span class="meta">电击 <b id="mShockText">关</b></span>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="row between">
+        <h3 data-en="Shock switch">电击开关</h3>
+        <label class="switch"><input type="checkbox" id="shockEnabledToggle"><span></span></label>
+      </div>
+      <label class="field">
+        <span>电击强度 <b id="shockLevelText">15 V</b></span>
+        <input type="range" id="shockLevelSlider" min="0" max="36" step="1" value="15">
+      </label>
+      <div class="hint" data-en="Hard cap 36 V; applies from the next shock.">硬上限 36V，下一次电击立即生效</div>
+    </section>
+
+    <section class="panel">
+      <label class="field">
+        <span>震动上限 <b id="vibeMaxText">100%</b></span>
+        <input type="range" id="vibeMaxSlider" min="10" max="100" step="5" value="100">
+      </label>
+      <div class="row between">
+        <span data-en="Run guard (experimental)">跑动保护（实验）</span>
+        <label class="switch"><input type="checkbox" id="runGuardToggle"><span></span></label>
+      </div>
+      <div class="hint" data-en="Depends on the running signal, not provided by the platform yet; inactive in this version.">依赖跑动信号，平台暂未提供，本版不生效</div>
+    </section>
+
+    <section class="panel">
+      <div class="grid2">
+        <button type="button" id="pauseBtn" class="btn">暂停</button>
+        <button type="button" id="stopBtn" class="btn danger big" data-en="Stop">停止</button>
+      </div>
+      <div class="hint" id="mPauseHint"></div>
+    </section>
+
+    <section class="panel">
+      <h3 data-en="Status">状态</h3>
+      <div class="kv"><span data-en="Devices">设备</span><b id="mDevicesText">--</b></div>
+      <div class="kv"><span>GPS</span><b id="mGpsText">--</b></div>
+      <div class="kv"><span data-en="Fence">围栏</span><b id="mFenceText">--</b></div>
+      <div class="kv"><span data-en="Lock">自动锁</span><b id="mLockText">--</b></div>
+      <div class="kv"><span data-en="Pauses">暂停</span><b id="mPauseCount">0 / 2</b></div>
+      <button type="button" id="lockBtn" class="btn ok big hidden" data-en="Lock">上锁</button>
+      <div class="hint" id="mLockHint"></div>
+      <div id="mGatherWrap" class="hidden">
+        <div class="gather-box" id="mGatherInfo"></div>
+        <button type="button" id="mGatheredBtn" class="btn ok" data-en="Gathered / close sharing">已集合 / 关闭位置共享</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span id="lastErrorText"></span>
+    <span class="meta" id="modeText"></span>
+  </footer>
+</div>
+<div id="toast" class="toast hidden"></div>
+<script src="i18n.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
