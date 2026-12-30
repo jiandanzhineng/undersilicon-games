@@ -2,11 +2,12 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const TideSession = require('../games/breath-tide/session');
 const script = fs.readFileSync(require.resolve('../games/breath-tide/game.js'), 'utf8');
+const gameI18nScript = fs.readFileSync(require.resolve('./host/game-i18n.js'), 'utf8');
 const interpolate = (text, vars) => (vars && typeof vars === 'object'
   ? String(text).replace(/\{(\w+)\}/g, (match, key) => vars[key] ?? match)
   : text);
 
-function hostPage(sound = true) {
+function hostPage(sound = true, locale = 'zh') {
   const els = {}, listeners = {}, windowListeners = {}, snapshots = [], actions = [], tone = jest.fn();
   const bridge = {
     mode: 'host',
@@ -28,12 +29,26 @@ function hostPage(sound = true) {
     addEventListener: (key, cb) => { listeners[key] = cb; },
   };
   const window = { GameRuntimeBridge: bridge, addEventListener: (key, cb) => { windowListeners[key] = cb; } };
-  vm.runInNewContext(script, {
+  const deviceApi = { locale, ready: Promise.resolve(), deviceMap: {}, device: () => ({ isMapped: () => false }) };
+  window.DeviceAPI = deviceApi;
+  const ctx = {
     TideSession, document, window, AudioContext,
-    GameI18n: { t: interpolate, apply() {}, register() {} },
-    DeviceAPI: { ready: Promise.resolve(), deviceMap: {}, device: () => ({ isMapped: () => false }) },
+    location: { search: '' }, URLSearchParams,
+    DeviceAPI: deviceApi,
     performance: { now: () => 0 }, setInterval: () => 1,
-  });
+  };
+  if (locale === 'zh') {
+    ctx.GameI18n = { t: interpolate, apply() {}, register() {} };
+    vm.runInNewContext(script, ctx);
+  } else {
+    document.documentElement = { lang: '' };
+    document.querySelector = () => null;
+    document.querySelectorAll = () => [];
+    vm.createContext(ctx);
+    vm.runInContext(gameI18nScript, ctx);
+    ctx.GameI18n = ctx.window.GameI18n;
+    vm.runInContext(script, ctx);
+  }
   return {
     els, document, actions, tone, bridge, windowListeners, listeners,
     push: (snapshot, deviceMap = { sensor: ['hx'], shock: ['sh'] }) => snapshots.forEach(cb => cb(
@@ -160,8 +175,16 @@ test('backgrounding or leaving before the first running snapshot still requests 
 
 test('a lost host snapshot shows reconnect and disables starting until state returns', () => {
   const page = hostPage();
+  page.push({ ...base, phase: 'recover', running: true, isShocking: true, state: 1 });
+  expect(page.els.signal.dataset.state).toBe('breathing');
+  expect(page.document.body.dataset.breath).toBe('breathing');
+  expect(page.document.body.dataset.shocking).toBe('true');
   page.push(null);
   expect(page.els.phase.textContent).toContain('连接中断');
+  expect(page.els.signal.textContent).toBe('HX01 · 等待信号');
+  expect(page.els.signal.dataset.state).toBe('waiting');
+  expect(page.document.body.dataset.breath).toBe('waiting');
+  expect(page.document.body.dataset.shocking).toBe('false');
   expect(page.els.start.disabled).toBe(true);
   expect(page.els.skip.hidden).toBe(true);
   expect(page.els.stop.hidden).toBe(true);
@@ -185,4 +208,37 @@ test('backgrounding or leaving after session ended does not send duplicate stop'
   statusEnded.listeners.visibilitychange();
   statusEnded.windowListeners.pagehide();
   expect(statusEnded.actions).toEqual([]);
+});
+
+test('signal badge renders binary quiet/breathing state for legacy 1 and 2 in zh and en without exhale/inhale labels', () => {
+  const zh = hostPage(true, 'zh');
+  zh.push({ ...base, fresh: false, state: null });
+  expect(zh.els.signal.textContent).toBe('HX01 · 等待信号');
+  expect(zh.els.signal.dataset.state).toBe('waiting');
+  expect(zh.document.body.dataset.breath).toBe('waiting');
+
+  zh.push({ ...base, fresh: true, state: 0 });
+  expect(zh.els.signal.textContent).toBe('HX01 · 静默');
+  expect(zh.els.signal.dataset.state).toBe('quiet');
+  expect(zh.document.body.dataset.breath).toBe('quiet');
+
+  for (const state of [1, 2]) {
+    zh.push({ ...base, fresh: true, state });
+    expect(zh.els.signal.textContent).toBe('HX01 · 呼吸中');
+    expect(zh.els.signal.textContent).not.toMatch(/呼气|吸气/);
+    expect(zh.els.signal.dataset.state).toBe('breathing');
+    expect(zh.document.body.dataset.breath).toBe('breathing');
+  }
+
+  const en = hostPage(true, 'en');
+  en.push({ ...base, fresh: false, state: null });
+  expect(en.els.signal.textContent).toBe('HX01 · Waiting');
+  en.push({ ...base, fresh: true, state: 0 });
+  expect(en.els.signal.textContent).toBe('HX01 · Quiet');
+  for (const state of [1, 2]) {
+    en.push({ ...base, fresh: true, state });
+    expect(en.els.signal.textContent).toBe('HX01 · Breathing');
+    expect(en.els.signal.textContent).not.toMatch(/Exhale|Inhale/i);
+    expect(en.els.signal.dataset.state).toBe('breathing');
+  }
 });

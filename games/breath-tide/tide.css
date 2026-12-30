@@ -6,16 +6,35 @@ body[data-phase=recover] { --water:#ffa48b; background:#fff5ef }
 header,footer { padding:18px 4%; text-align:center; color:#42636a }
 header { display:flex; align-items:center; gap:18px; flex-wrap:wrap; border-bottom:1px solid #163e481a }
 strong { font-size:20px; color:#163e48 }
-#signal { margin-left:auto }
+#signal { margin-left:auto; display:inline-flex; align-items:center; gap:7px; padding:4px 11px;
+  border-radius:999px; background:#e3f0f3; color:#42636a; font-size:13px; font-weight:500;
+  white-space:nowrap; transition:background-color .18s ease,color .18s ease,box-shadow .18s ease }
+#signal::before { content:''; width:8px; height:8px; border-radius:50%; background:#8aa4aa;
+  flex-shrink:0; transition:background-color .18s ease }
+#signal[data-state=quiet] { background:#e6f4f1; color:#1a5c54 }
+#signal[data-state=quiet]::before { background:#4ea898 }
+#signal[data-state=breathing] { background:#d4f3ea; color:#0f5f56; font-weight:600 }
+#signal[data-state=breathing]::before { background:#18a98c; animation:signal-pulse 1.4s ease-out infinite }
+body[data-phase=hold] #signal[data-state=quiet] { background:#fff1d6; color:#7c4d0f }
+body[data-phase=hold] #signal[data-state=quiet]::before { background:#d99429 }
+body[data-phase=hold] #signal[data-state=breathing],
+body[data-phase=recover] #signal[data-state=breathing] { background:#ffe3cc; color:#9a3c22 }
+body[data-phase=hold] #signal[data-state=breathing]::before,
+body[data-phase=recover] #signal[data-state=breathing]::before { background:#e06336; animation:signal-alert 1s ease-out infinite }
+@keyframes signal-pulse { 0% { box-shadow:0 0 0 0 #18a98c66 } 70% { box-shadow:0 0 0 7px #18a98c00 } 100% { box-shadow:0 0 0 0 #18a98c00 } }
+@keyframes signal-alert { 0% { box-shadow:0 0 0 0 #e0633673 } 70% { box-shadow:0 0 0 8px #e0633600 } 100% { box-shadow:0 0 0 0 #e0633600 } }
 #shock-status { padding:4px 10px; border-radius:999px; background:#e3f0f3; color:#42636a;
   font-size:13px; white-space:nowrap }
 #shock-status[data-state=ready] { background:#e3f7ef; color:#11685f }
 #shock-status[data-state=active] { background:#ffe0c2; color:#87392e; font-weight:600 }
+body[data-breath=breathing]:not([data-shocking=true]) .dial { box-shadow:0 0 0 4px #70d7bf4d,0 0 22px #70d7bf44 }
+body[data-phase=hold][data-breath=breathing]:not([data-shocking=true]) .dial,
+body[data-phase=recover][data-breath=breathing]:not([data-shocking=true]) .dial { box-shadow:0 0 0 4px #ffa48b66,0 0 24px #ff9b4a44 }
 body[data-shocking=true] .dial { box-shadow:0 0 0 5px #ffb46b66,0 0 30px #ff9b4a66 }
 input { accent-color:#147365; width:18px; height:18px; vertical-align:middle }
 main { text-align:center; align-self:center; padding:20px 12px }
 .dial { width:min(36vh,68vw,320px); aspect-ratio:1; margin:20px auto; border-radius:50%;
-  padding:9px; border:1px solid #93bdb7; background:white }
+  padding:9px; border:1px solid #93bdb7; background:white; transition:box-shadow .2s ease }
 #clock { border-radius:50%; height:100%; overflow:hidden; position:relative; isolation:isolate;
   display:grid; place-items:center; background:#e3f0f3; font-size:72px; font-weight:600 }
 #clock:before { content:''; position:absolute; inset:auto 0 0; height:var(--level); z-index:-1;
@@ -23,7 +42,13 @@ main { text-align:center; align-self:center; padding:20px 12px }
 #clock:after { content:''; position:absolute; width:200%; height:14%; bottom:calc(var(--level) - 4%);
   left:0; background:url(wave.svg) repeat-x 0 0 / 50% 100%; z-index:-1; animation:flow 8s linear infinite }
 @keyframes flow { to { transform:translateX(-50%) } }
-@media (prefers-reduced-motion:reduce) { #clock:after { animation:none } }
+@media (prefers-reduced-motion:reduce) {
+  #clock:after,
+  #signal::before,
+  #signal[data-state=breathing]::before,
+  body[data-phase=hold] #signal[data-state=breathing]::before,
+  body[data-phase=recover] #signal[data-state=breathing]::before { animation:none }
+}
 h1 { font-size:30px; margin:0 }
 p { margin:6px auto 24px; color:#42636a }
 button { padding:12px 24px; min-width:128px; font:inherit; font-weight:600; border:0;

@@ -100,3 +100,31 @@ test('fallback reads timing params from DeviceAPI and clamps the countdown to to
   hooks.tick();
   expect(els.phase.textContent).toBe('练习结束');
 });
+
+test('fallback UI renders binary quiet/breathing signal chip for 0, 1 and 2', async () => {
+  const { els, hooks, document, at } = await page(true, null, false);
+  expect(els.signal.textContent).toBe('HX01 · 等待信号');
+  expect(els.signal.dataset.state).toBe('waiting');
+
+  at(100);
+  hooks.value(0);
+  hooks.tick();
+  expect(els.signal.textContent).toBe('HX01 · 静默');
+  expect(els.signal.dataset.state).toBe('quiet');
+  expect(document.body.dataset.breath).toBe('quiet');
+
+  for (const [ms, state] of [[200, 1], [300, 2]]) {
+    at(ms);
+    hooks.value(state);
+    hooks.tick();
+    expect(els.signal.textContent).toBe('HX01 · 呼吸中');
+    expect(els.signal.textContent).not.toMatch(/呼气|吸气/);
+    expect(els.signal.dataset.state).toBe('breathing');
+    expect(document.body.dataset.breath).toBe('breathing');
+  }
+
+  at(2000);
+  hooks.tick();
+  expect(els.signal.textContent).toBe('HX01 · 等待信号');
+  expect(els.signal.dataset.state).toBe('waiting');
+});

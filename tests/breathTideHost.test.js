@@ -75,7 +75,7 @@ function armHost(host, devices) {
 testHost('resolver recognizes breath-tide as a host game with the shock role', () => {
   coreResolver.clearCache();
   const row = coreResolver.listHostGames().find(game => game.id === 'breath-tide');
-  expect(row).toMatchObject({ id: 'breath-tide', version: '1.2.3', runtimeMode: 'host' });
+  expect(row).toMatchObject({ id: 'breath-tide', version: '1.2.4', runtimeMode: 'host' });
   expect(row.devices).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'shock', capabilities: ['shock'] })]));
 });
 
@@ -187,7 +187,7 @@ testHost('BLE property-only changes without raw updates survive long silence and
   expect(host.getStatus().snapshot.ready).toBe(true);
   expect(host.action('start', {}).snapshot).toMatchObject({ phase: 'free', round: 1 });
 
-  // 仅靠属性变化：先吸气 2，超过 5s 无新帧不断连，再转静息 0 超过 5s 也不断连
+  // 仅靠属性变化：先呼吸中 2（兼容老固件），超过 5s 无新帧不断连，再转静默 0 超过 5s 也不断连
   setNow(500);
   devices.emitData('hx-1', { breath_state: { old: 1, new: 2 } });
   setNow(6200);
